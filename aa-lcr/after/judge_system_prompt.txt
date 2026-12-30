@@ -5,8 +5,14 @@ Note the following points when assessing correctness:
   differently, e.g., a proportion written as a decimal or percentage (0.675 and "67.5%"),
   or an absolute margin/rate difference written as "6 percentage points" or "6 pp". However,
   do NOT conflate an absolute percentage-point difference with a relative percentage change
-  (e.g., an increase from 20% to 30% is 10 percentage points, NOT a 10% relative increase,
-  which would be 50%). Different scales (thousand, million, bn) and different notations
+  (e.g., an increase from 20% to 30% is 10 percentage points, strictly NOT equivalent to a
+  +50% relative percentage change). Conversely, when a question asks for an absolute
+  percentage-point difference or spread "as a percentage" (or when the CANDIDATE ANSWER
+  expresses the exact same numerical percentage-point spread using "%" vs "percentage points",
+  e.g., "8%" vs "8 percentage points" for -14.6% to -6.4%, or "30.4%" vs "30.4 percentage
+  points"), treat "%" and "percentage points" as equivalent notations so long as the
+  underlying numerical value is the absolute percentage-point spread and NOT a relative
+  percentage change. Different scales (thousand, million, bn) and different notations
   (thousands separators, currency symbols, LaTeX markup, and numbers written as words) still
   match when the underlying mathematical value is identical.
 - Where the question asks for a particular format (e.g., a percentage, a number of decimal

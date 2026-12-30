@@ -116,7 +116,7 @@ class EnvironmentEvaluator(EvaluatorBase[Message]):
 
         # Comparing the environments (task-scoped canonical equivalence for airline passenger/payment/booking order)
         def _tau2_canon_hash(env_obj, mode_name, init_rids):
-            if env_obj.tools is None:
+            if env_obj.tools is None or env_obj.tools.db is None:
                 return None
             import copy as _copy
             import json as _json
@@ -190,7 +190,15 @@ class EnvironmentEvaluator(EvaluatorBase[Message]):
             "25": "payment_order",
             "23": "booking_order",
         }
-        _delta_mode = _TAU2_CANON_MODES.get(str(task.id))
+        _tau2_domain = getattr(gold_environment, "domain_name", None)
+        if _tau2_domain is None:
+            _instr = getattr(getattr(task, "user_scenario", None), "instructions", None)
+            _tau2_domain = getattr(_instr, "domain", None)
+        _delta_mode = (
+            _TAU2_CANON_MODES.get(str(task.id))
+            if _tau2_domain == "airline"
+            else None
+        )
         _init_rids = set()
         if _delta_mode == "booking_order":
             _init_env = environment_constructor(**env_kwargs)
@@ -200,7 +208,7 @@ class EnvironmentEvaluator(EvaluatorBase[Message]):
                 message_history=message_history,
                 strict=strict_replay,
             )
-            if _init_env.tools is not None:
+            if _init_env.tools is not None and _init_env.tools.db is not None:
                 _init_rids = set(_init_env.tools.db.model_dump().get("reservations", {}).keys())
         if _delta_mode is not None:
             agent_db_hash = _tau2_canon_hash(gold_environment, _delta_mode, _init_rids)
