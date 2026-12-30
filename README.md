@@ -1,4 +1,4 @@
-# Benchmark Fixes (`bench-fixes`)
+# Benchmark of Benchmarks (`benchmark-of-benchmarks`)
 
 Before/after task definitions, evaluator patches, and unified diffs for 6 flagship AI evaluation benchmarks audited and repaired in our whitepaper evaluation suite. Large binary artifacts (Docker/VM images, raw media blobs, and document archives) are intentionally omitted.
 
