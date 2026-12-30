@@ -1,0 +1,128 @@
+--- before/evaluation_examples/task_class/task_058.py	2026-12-30 08:53:40.172033587 +0000
++++ after/evaluation_examples/task_class/task_058.py	2026-12-30 08:53:40.172064496 +0000
+@@ -137,27 +137,37 @@
+         if not pptx_local or not os.path.exists(pptx_local):
+             return 0.0
+ 
+-        # Download GT images from Hugging Face
++        # Download GT images from Hugging Face (fail closed as infra error on missing reference)
++        from desktop_env.evaluators.errors import EvaluationInfrastructureError
++        from desktop_env.evaluators.getters.file import get_cloud_file
+         try:
+-            from desktop_env.evaluators.getters.file import get_cloud_file
+             kb_gt_local = get_cloud_file(
+                 env,
+                 {"path": _KEYBOARD_GT_URL, "dest": "task058_keyboard_gt.png"},
+             )
+-        except Exception:
+-            kb_gt_local = None
+-
+-        try:
+-            from desktop_env.evaluators.getters.file import get_cloud_file
+             sc_gt_local = get_cloud_file(
+                 env,
+                 {"path": _SCREEN_GT_URL, "dest": "task058_screen_gt.jpg"},
+             )
+-        except Exception:
+-            sc_gt_local = None
++        except Exception as exc:
++            raise EvaluationInfrastructureError(
++                "Task058 failed to download reference GT images",
++                subtype="task058_gt_download",
++            ) from exc
++
++        if not (
++            kb_gt_local and os.path.exists(kb_gt_local) and os.path.getsize(kb_gt_local) > 0
++            and sc_gt_local and os.path.exists(sc_gt_local) and os.path.getsize(sc_gt_local) > 0
++        ):
++            raise EvaluationInfrastructureError(
++                "Task058 reference GT images missing or empty",
++                subtype="task058_gt_missing",
++            )
+ 
+-        kb_gt_blob = open(kb_gt_local, "rb").read() if kb_gt_local and os.path.exists(kb_gt_local) else None
+-        sc_gt_blob = open(sc_gt_local, "rb").read() if sc_gt_local and os.path.exists(sc_gt_local) else None
++        with open(kb_gt_local, "rb") as f:
++            kb_gt_blob = f.read()
++        with open(sc_gt_local, "rb") as f:
++            sc_gt_blob = f.read()
+ 
+         total = _score_pptx(pptx_local, kb_gt_blob, sc_gt_blob)
+         return round(min(1.0, total), 4)
+@@ -395,6 +405,39 @@
+     return (0, 0)
+ 
+ 
++def _transform_child_xfrm(child_xfrm, grp_el):
++    """Map child (x, y, cx, cy) from grp_el child space into grp_el parent space."""
++    x, y, cx, cy = child_xfrm
++    for ch in grp_el:
++        if _ltag(ch) == "grpSpPr":
++            xf = ch.find(_a("xfrm"))
++            if xf is None:
++                return child_xfrm
++            o = xf.find(_a("off"))
++            e = xf.find(_a("ext"))
++            co = xf.find(_a("chOff"))
++            ce = xf.find(_a("chExt"))
++            if o is None or co is None:
++                return child_xfrm
++            ox, oy = int(o.get("x", 0)), int(o.get("y", 0))
++            cox, coy = int(co.get("x", 0)), int(co.get("y", 0))
++            sx = sy = 1.0
++            if e is not None and ce is not None:
++                ecx, ecy = int(e.get("cx", 0)), int(e.get("cy", 0))
++                cecx, cecy = int(ce.get("cx", 0)), int(ce.get("cy", 0))
++                if ecx > 0 and cecx > 0:
++                    sx = ecx / cecx
++                if ecy > 0 and cecy > 0:
++                    sy = ecy / cecy
++            return (
++                ox + (x - cox) * sx,
++                oy + (y - coy) * sy,
++                cx * sx,
++                cy * sy,
++            )
++    return child_xfrm
++
++
+ def _grp_scene3d(grp_el):
+     """Return (lat_deg, lon_deg, rev_deg, fov_deg) from grpSpPr/scene3d, or None."""
+     for child in grp_el:
+@@ -405,8 +448,9 @@
+             camera = scene3d.find(_a("camera"))
+             if camera is None:
+                 return None
++            prst = camera.get("prst", "")
+             rot = camera.find(_a("rot"))
+-            if rot is None:
++            if rot is None and prst not in {"perspectiveFront", "orthographicFront"}:
+                 return None
+             def _ang(v): return (int(v) / 60000.0) % 360.0
+             raw_fov = camera.get("fov")
+@@ -417,7 +461,9 @@
+                 except ValueError:
+                     fov = None
+             if fov is None:
+-                fov = _PRESET_FOV.get(camera.get("prst", ""), None)
++                fov = _PRESET_FOV.get(prst, None)
++            if rot is None:
++                return (0.0, 0.0, 0.0, fov)
+             try:
+                 return (_ang(rot.get("lat", "0")), _ang(rot.get("lon", "0")),
+                         _ang(rot.get("rev", "0")), fov)
+@@ -822,10 +868,11 @@
+     # SC4: screen content sp is within the real (top) shape bounds (±0.2in tolerance)
+     sc_xfrm = _get_xfrm(sc_content1)
+     if sc_xfrm and top_x:
++        top_in_outer = _transform_child_xfrm(top_x, inner_grp1)
+         tol = 914400 * 0.20  # ±0.2 inch
+-        if (sc_xfrm[0] >= top_x[0] - tol and sc_xfrm[1] >= top_x[1] - tol and
+-                sc_xfrm[0] + sc_xfrm[2] <= top_x[0] + top_x[2] + tol and
+-                sc_xfrm[1] + sc_xfrm[3] <= top_x[1] + top_x[3] + tol):
++        if (sc_xfrm[0] >= top_in_outer[0] - tol and sc_xfrm[1] >= top_in_outer[1] - tol and
++                sc_xfrm[0] + sc_xfrm[2] <= top_in_outer[0] + top_in_outer[2] + tol and
++                sc_xfrm[1] + sc_xfrm[3] <= top_in_outer[1] + top_in_outer[3] + tol):
+             score += 0.05
+ 
+     # SC5: Resolve each displayed state's own screen relationship.

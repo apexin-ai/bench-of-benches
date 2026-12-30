@@ -1,0 +1,122 @@
+--- before/evaluation_examples/task_class/task_047.py	2026-12-30 08:53:40.163610251 +0000
++++ after/evaluation_examples/task_class/task_047.py	2026-12-30 08:53:40.163632546 +0000
+@@ -98,9 +98,10 @@
+                     "bash",
+                     "-lc",
+                     f"""WINEPREFIX={q(self.wine_prefix)} python3 - <<'PY'
++import json
+ import os
+-import re
+ 
++EXPECTED_PUZZLE_COUNT = 15
+ prefix = os.environ.get("WINEPREFIX", "/home/user/.wine-task047")
+ reg_path = os.path.join(prefix, "user.reg")
+ target_section = r"software\\stone\\hertreesfirstpuzzle"
+@@ -136,6 +137,9 @@
+     in_section = False
+     pending = ""
+     with open(reg_path, "r", encoding="utf-8", errors="ignore") as fh:
++        first_line = fh.readline()
++        if not first_line.startswith("WINE REGISTRY Version"):
++            return ""
+         for raw_line in fh:
+             line = raw_line.rstrip(chr(10))
+             stripped = line.strip()
+@@ -161,12 +165,43 @@
+     return ""
+ 
+ 
+-completion = 0.0
+-text = read_registry_value()
+-matches = re.findall(r'\\{{"name":"([^"]+)","value":\\{{"\\$content":(true|false)', text)
+-if matches:
+-    done = sum(1 for _, value in matches if value == "true")
+-    completion = round(done / len(matches), 3)
++def score_ludiq_variables(text):
++    if not text:
++        return 0.0
++    try:
++        payload = json.loads(text)
++    except Exception:
++        return 0.0
++    if not isinstance(payload, dict):
++        return 0.0
++    collection = payload.get("collection")
++    if not isinstance(collection, dict):
++        return 0.0
++    items = collection.get("$content")
++    if not isinstance(items, list):
++        return 0.0
++    seen = {{}}
++    for item in items:
++        if not isinstance(item, dict):
++            return 0.0
++        name = item.get("name")
++        val = item.get("value")
++        if not isinstance(name, str) or not name.strip() or not isinstance(val, dict):
++            return 0.0
++        if "$content" not in val or not isinstance(val["$content"], bool):
++            return 0.0
++        if val.get("$type") != "System.Boolean":
++            return 0.0
++        if name in seen:
++            return 0.0
++        seen[name] = val["$content"]
++    if len(seen) != EXPECTED_PUZZLE_COUNT:
++        return 0.0
++    done = sum(1 for v in seen.values() if v is True)
++    return round(done / EXPECTED_PUZZLE_COUNT, 3)
++
++
++completion = score_ludiq_variables(read_registry_value())
+ print(f"Completion: {{completion:g}}")
+ PY""",
+                 ],
+@@ -175,6 +210,47 @@
+         )
+         return self.completion_score(command_output)
+ 
++    EXPECTED_PUZZLE_COUNT = 15
++
++    @staticmethod
++    def score_ludiq_saved_variables(text: str) -> float:
++        """Strictly parse LudiqSavedVariables JSON and score against fixed 15 unique boolean puzzles."""
++        import json
++
++        if not text:
++            return 0.0
++        try:
++            payload = json.loads(text)
++        except Exception:
++            return 0.0
++        if not isinstance(payload, dict):
++            return 0.0
++        collection = payload.get("collection")
++        if not isinstance(collection, dict):
++            return 0.0
++        items = collection.get("$content")
++        if not isinstance(items, list):
++            return 0.0
++        seen = {}
++        for item in items:
++            if not isinstance(item, dict):
++                return 0.0
++            name = item.get("name")
++            val = item.get("value")
++            if not isinstance(name, str) or not name.strip() or not isinstance(val, dict):
++                return 0.0
++            if "$content" not in val or not isinstance(val["$content"], bool):
++                return 0.0
++            if val.get("$type") != "System.Boolean":
++                return 0.0
++            if name in seen:
++                return 0.0
++            seen[name] = val["$content"]
++        if len(seen) != Task047.EXPECTED_PUZZLE_COUNT:
++            return 0.0
++        done = sum(1 for v in seen.values() if v is True)
++        return round(done / Task047.EXPECTED_PUZZLE_COUNT, 3)
++
+     @staticmethod
+     def completion_score(command_output: str, **options) -> float:
+         """

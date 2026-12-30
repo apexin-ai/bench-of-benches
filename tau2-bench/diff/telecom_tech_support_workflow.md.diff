@@ -1,0 +1,35 @@
+--- before/data/tau2/domains/telecom/tech_support_workflow.md	2026-12-30 08:53:39.839775657 +0000
++++ after/data/tau2/domains/telecom/tech_support_workflow.md	2026-12-30 08:53:39.839821836 +0000
+@@ -206,9 +206,9 @@
+ **If Data Saver is ON:**
+ - Ask the user to turn Data Saver mode OFF
+ - Ask user to rerun the speed test and check if speed improved to 'Excellent'.
+-    - If this is not the case, proceed to Step 6.
++    - If this is not the case, proceed to Step 2.2.2.
+ **If Data Saver is OFF:**
+-- Proceed to Step 6
++- Proceed to Step 2.2.2
+ 
+ ### Step 2.2.2: Check Network Mode Preference
+ Ask the user to check what type of cellular network their phone prefers. Using older modes like 2G/3G can significantly limit speed.
+@@ -216,10 +216,10 @@
+ **If set to older network types (2G/3G only):**
+ - Ask the user to change the network preference to an option that includes 5G
+ - Ask user to rerun the speed test and check if speed improved to 'Excellent'.
+-    - If this is not the case, proceed to Step 7.
++    - If this is not the case, proceed to Step 2.2.3.
+ 
+ **If already on optimal setting:**
+-- Proceed to Step 7
++- Proceed to Step 2.2.3
+ 
+ ### Step 2.2.3: Check for Active VPN
+ Ask the user to check if they're using a VPN (Virtual Private Network) which might affect connection quality.
+@@ -297,6 +297,7 @@
+ 
+ **If MMSC URL is missing:**
+ - Ask the user to reset APN settings to carrier defaults
++- Ask the user to reboot their device for the APN reset to take effect
+ - Ask user to try and send an MMS message using default messaging app again.
+ 
+ **If issues persist after checking all above:**

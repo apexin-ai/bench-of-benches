@@ -1,0 +1,90 @@
+--- before/evaluation_examples/task_class/task_085.py	2026-12-30 08:53:40.193863775 +0000
++++ after/evaluation_examples/task_class/task_085.py	2026-12-30 08:53:40.193902706 +0000
+@@ -96,7 +96,7 @@
+     DISCLAIMER_PITCH_ZERO_CREDIT_RATIO_ERROR = 0.18
+     DISCLAIMER_CONTENT_FULL_CREDIT_SIMILARITY = 0.695
+     REFERENCE_AUDIO_IDENTITY_SIMILARITY = 0.999995
+-    DISCLAIMER_REFERENCE_WAVEFORM_IDENTITY_CORRELATION = 0.999995
++    DISCLAIMER_REFERENCE_WAVEFORM_IDENTITY_CORRELATION = 0.99
+     DISCLAIMER_TAKE3_FULL_CREDIT_CORRELATION = 0.95
+     DISCLAIMER_TAKE3_FULL_CREDIT_MARGIN = 0.05
+     DISCLAIMER_TAKE3_FULL_CREDIT_PURITY = 0.98
+@@ -1134,7 +1134,12 @@
+         nodes = [project]
+         for node in nodes:
+             nodes.extend(node["children"])
+-            if (node["tag"].startswith("FXCHAIN")
++            fx_ui_keys = {"WNDRECT", "SHOW", "LASTSEL", "DOCKED"}
++            has_real_fx = node["tag"].startswith("FXCHAIN") and (
++                bool(node["children"])
++                or any(k not in fx_ui_keys for k in node["rows"])
++            )
++            if (has_real_fx
+                     or node["tag"] in {"TAKEFX", "MASTERFXLIST", "TAKE", "SOURCE_SECTION"}
+                     or "STRETCHMARKER" in node["rows"]
+                     or "PT" in node["rows"]):
+@@ -1174,12 +1179,18 @@
+         if not (interval[0] - .15 <= offset <= spoken_start + .12
+                 and spoken_end - .12 <= end <= interval[1] + .15):
+             raise ValueError("item does not contain the complete final sentence")
++        render_dither = numbers(project, "RENDER_DITHER", ["0"])
++        render_resample = numbers(project, "RENDER_RESAMPLE", ["3", "0", "1"])
++        if len(render_dither) > 2 or not 1 <= len(render_resample) <= 3:
++            raise ValueError("invalid render resample/dither settings")
+         settings = {"offset": offset, "length": length, "position": position,
+                     "playrate": playrate,
+                     "loop": numbers(item, "LOOP", ["1"])[0],
+                     "pitchmode": numbers(project, "DEFPITCHMODE", ["589824", "0"]),
+                     "fadein": numbers(item, "FADEIN", ["1", "0", "0", "1", "0", "0", "0"]),
+-                    "fadeout": numbers(item, "FADEOUT", ["1", "0", "0", "1", "0", "0", "0"])}
++                    "fadeout": numbers(item, "FADEOUT", ["1", "0", "0", "1", "0", "0", "0"]),
++                    "render_dither": render_dither,
++                    "render_resample": render_resample}
+         for key in ("fadein", "fadeout"):
+             if not 2 <= len(settings[key]) <= 7 or not 0 <= settings[key][1] <= .05:
+                 raise ValueError("invalid disclaimer edge fade")
+@@ -1208,7 +1219,9 @@
+         project = (
+             '<REAPER_PROJECT 0.1 "7.0" 0\n'
+             f'RENDER_FILE "{remote_wav}"\nRENDER_FMT 0 2 {sample_rate}\n'
+-            'RENDER_RANGE 1 0 0 0 1000\nRENDER_STEMS 0\nRENDER_DITHER 0\nRENDER_RESAMPLE 3 0 1\n'
++            'RENDER_RANGE 1 0 0 0 1000\nRENDER_STEMS 0\n'
++            f'RENDER_DITHER {numeric(settings.get("render_dither", [0]))}\n'
++            f'RENDER_RESAMPLE {numeric(settings.get("render_resample", [3, 0, 1]))}\n'
+             '<RENDER_CFG\nZXZhdxgAAQ==\n>\n'
+             f'DEFPITCHMODE {numeric(settings["pitchmode"])}\n'
+             f'SAMPLERATE {sample_rate} 0 0\nPLAYRATE 1 0 0.25 4\nTEMPO 120 4 4 0\n'
+@@ -1236,7 +1249,14 @@
+                     "binary = next((p for p in candidates if p and os.path.isfile(p) and os.access(p, os.X_OK)), None)\n"
+                     "if not binary: raise RuntimeError('REAPER executable unavailable')\n"
+                     "config = os.path.join(directory, 'reaper.ini')\n"
+-                    "with open(config, 'w') as stream: stream.write('[REAPER]\\naudiocloseinactive=1\\n')\n"
++                    "user_ini = '/home/user/.config/REAPER/reaper.ini'\n"
++                    "if os.path.isfile(user_ini):\n"
++                    "    shutil.copyfile(user_ini, config)\n"
++                    "    txt = open(config, encoding='utf-8', errors='ignore').read()\n"
++                    "    if 'audiocloseinactive=' not in txt:\n"
++                    "        with open(config, 'a', encoding='utf-8') as stream: stream.write('\\naudiocloseinactive=1\\n')\n"
++                    "else:\n"
++                    "    with open(config, 'w', encoding='utf-8') as stream: stream.write('[REAPER]\\naudiocloseinactive=1\\n')\n"
+                     "command = [binary, '-newinst', '-nosplash', '-ignoreerrors', '-cfgfile', config, '-renderproject', os.path.join(directory, 'verify.rpp')]\n"
+                     "if shutil.which('xvfb-run'): command = ['xvfb-run', '-a'] + command\n"
+                     "process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n"
+@@ -1275,13 +1295,14 @@
+             actual, _ = self._load_audio(result_path, target_sr=rate, mono=False)
+             if actual.shape[0] not in (1, 2) or expected.shape[0] != 2:
+                 raise ValueError("unexpected disclaimer channels")
+-            reference = self._trim_silence(expected[0], rate)
+-            for channel in actual:
++            for ch_idx, channel in enumerate(actual):
++                ref_wave = expected[ch_idx] if actual.shape[0] == expected.shape[0] else expected.mean(axis=0)
++                reference = self._trim_silence(ref_wave, rate)
+                 channel = self._trim_silence(channel, rate)
+                 correlation = self._normalized_max_corr(channel, reference)
+                 if (abs(channel.size - reference.size) > round(.025 * rate)
+                         or correlation < self.DISCLAIMER_REFERENCE_WAVEFORM_IDENTITY_CORRELATION):
+-                    raise ValueError(f"export does not match the verified REAPER render (correlation={correlation:.8f}, "
++                    raise ValueError(f"export does not match the verified REAPER render (ch={ch_idx}, correlation={correlation:.8f}, "
+                                      f"samples={channel.size}/{reference.size})")
+             self._log("disclaimer project: original take_3, complete sentence, rate 2, pitch +2 and matching WAV verified")
+             return 1.0

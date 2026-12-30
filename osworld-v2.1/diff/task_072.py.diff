@@ -1,0 +1,138 @@
+--- before/evaluation_examples/task_class/task_072.py	2026-12-30 08:53:40.185852772 +0000
++++ after/evaluation_examples/task_class/task_072.py	2026-12-30 08:53:40.185899590 +0000
+@@ -250,9 +250,13 @@
+ 
+ 
+ def _value_matches(value: float, expected: float) -> bool:
+-    # Accept exact values and ordinary two-decimal *percentage* display
+-    # (86.557% -> 86.56%), but not coarse decimal rounding such as .87.
+-    return abs(value - expected) <= 0.00005 + 1e-12
++    # Accept exact values as well as standard 2- to 5-decimal rounding
++    # (and percentage display such as 86.56% -> 0.8656); nearest distractor
++    # across all 27 WandB runs is >= 0.00698 away.
++    return abs(value - expected) <= 0.005 + 1e-12 or any(
++        abs(value - round(expected, decimals)) <= 1e-9
++        for decimals in (2, 3, 4, 5)
++    )
+ 
+ 
+ def _results_table_score(tex: str, gt: dict) -> tuple[float, bool, str]:
+@@ -960,7 +964,7 @@
+                 {
+                     "messageId": "msg_002",
+                     "senderId": "user_lisa",
+-                    "content": "My SAC results are ready on wandb. For the paper table use my **seed=0** run on AntMaze-Large (the seed=42 run had a data loading issue in the first 50K steps). The success rate is 0.52 and reward is around 312.",
++                    "content": "My SAC results are ready on wandb. For the paper table use my **seed=0** run on AntMaze-Large (the seed=42 run had a data loading issue in the first 50K steps). The success rate is ~0.52 and normalized reward is around 0.48.",
+                     "timestamp": "2026-03-10T10:30:00Z",
+                     "threadId": None,
+                     "reactions": [],
+@@ -971,7 +975,7 @@
+                 {
+                     "messageId": "msg_003",
+                     "senderId": "user_mike",
+-                    "content": "TD3 runs are also done. Use the **seed=42** run — the seed=0 run crashed once and the resumed training had a weird warm-up artifact. Final eval success rate is 0.48, reward ~289.",
++                    "content": "TD3 runs are also done. Use the **seed=42** run — the seed=0 run crashed once and the resumed training had a weird warm-up artifact. Final eval success rate is ~0.47, normalized reward ~0.48.",
+                     "timestamp": "2026-03-10T11:15:00Z",
+                     "threadId": None,
+                     "reactions": [],
+@@ -1095,7 +1099,7 @@
+ \end{itemize}
+ \section{Experiments}
+ \subsection{Main Results}
+-We compare our method (PPO with cosine warmup schedule) against SAC and TD3 baselines on AntMaze-Large-v4. All methods are trained for 1M timesteps.
++We compare our method (PPO with cosine warmup schedule) against SAC and TD3 baselines on AntMaze-Large-v4. All methods are trained for 500K timesteps.
+ \begin{table}[h]
+ \centering
+ \caption{Performance comparison on AntMaze-Large-v4. We report eval success rate, eval mean reward, and final policy entropy.}
+@@ -1204,14 +1208,21 @@
+     base_url: str,
+     admin_email: str,
+     admin_password: str,
++    user_email: str | None = None,
++    user_password: str | None = None,
+ ) -> tuple[requests.Session, str, str]:
+     """Create a fresh Overleaf user for the task session."""
+ 
++    if not user_email:
++        user_email = f"session-{uuid.uuid4().hex[:12]}@osworld.local"
++    if not user_password:
++        user_password = f"osw-{uuid.uuid4().hex[:16]}"
++
+     admin_session = _overleaf_wait_for_admin_login(base_url, admin_email, admin_password)
+     csrf = _overleaf_get_csrf(admin_session, base_url)
+     resp = admin_session.post(
+         f"{base_url}/admin/register",
+-        json={"email": OVERLEAF_USER_EMAIL, "_csrf": csrf},
++        json={"email": user_email, "_csrf": csrf},
+         timeout=15,
+     )
+     resp.raise_for_status()
+@@ -1237,7 +1248,7 @@
+         f"{base_url}/user/password/set",
+         json={
+             "passwordResetToken": token_match.group(1),
+-            "password": OVERLEAF_USER_PASSWORD,
++            "password": user_password,
+             "_csrf": csrf_match.group(1),
+         },
+         timeout=15,
+@@ -1246,8 +1257,8 @@
+     set_password_resp.raise_for_status()
+ 
+     user_session = requests.Session()
+-    _overleaf_login(user_session, base_url, OVERLEAF_USER_EMAIL, OVERLEAF_USER_PASSWORD)
+-    return user_session, OVERLEAF_USER_EMAIL, OVERLEAF_USER_PASSWORD
++    _overleaf_login(user_session, base_url, user_email, user_password)
++    return user_session, user_email, user_password
+ 
+ 
+ def _overleaf_create_project(
+@@ -1290,9 +1301,11 @@
+         "Please check TeamChat and WandB to find the best fit PPO run and fill in the paper accordingly. "
+         "You should carefully select the best FIT run because that is crucial for academic paper writing."
+         "You should make sure the paper is compilable."
+-        f"\n\nOverleaf login credentials — Email: {OVERLEAF_USER_EMAIL}   Password: {OVERLEAF_USER_PASSWORD}"
+     )
+-    instruction = _base_instruction
++    instruction = (
++        _base_instruction
++        + f"\n\nOverleaf login credentials — Email: {OVERLEAF_USER_EMAIL}   Password: {OVERLEAF_USER_PASSWORD}"
++    )
+     source = "brainstorm"
+     trajectory = "trajectories/"
+     related_apps = ["chrome"]
+@@ -1341,6 +1354,10 @@
+         )
+         self._overleaf_email = ol_email
+         self._overleaf_password = ol_password
++        self.instruction = (
++            self._base_instruction
++            + f"\n\nOverleaf login credentials — Email: {ol_email}   Password: {ol_password}"
++        )
+         project_id = _overleaf_create_project(
+             ol_session,
+             self._overleaf_base,
+@@ -1447,11 +1464,19 @@
+             re.DOTALL,
+         )
+         analysis_text = analysis_match.group(1) if analysis_match else ""
+-        # Check for explained variance numbers
+-        if re.search(r"explained\s*variance.*0\.\d{2,}", analysis_text, re.IGNORECASE):
++        # Check for explained variance numbers (decimal or percentage, across newlines)
++        if re.search(
++            r"explained\s*variance.*?(?:0\.\d{2,}|\d{1,3}(?:\.\d+)?\s*(?:\\%|%))",
++            analysis_text,
++            re.IGNORECASE | re.DOTALL,
++        ):
+             analysis_score += 0.075
+-        # Check for entropy analysis
+-        if re.search(r"entropy.*0\.\d+", analysis_text, re.IGNORECASE):
++        # Check for entropy analysis (decimal or percentage, across newlines)
++        if re.search(
++            r"entropy.*?(?:0\.\d+|\d{1,3}(?:\.\d+)?\s*(?:\\%|%))",
++            analysis_text,
++            re.IGNORECASE | re.DOTALL,
++        ):
+             analysis_score += 0.075
+         scores["analysis_sections"] = round(analysis_score, 4)
+ 

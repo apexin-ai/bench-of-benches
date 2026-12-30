@@ -1,0 +1,21 @@
+--- before/evaluation_examples/task_class/task_103.py	2026-12-30 08:53:40.207051174 +0000
++++ after/evaluation_examples/task_class/task_103.py	2026-12-30 08:53:40.207076022 +0000
+@@ -287,12 +287,13 @@
+     def setup(self, setup_controller: "SetupController", use_proxy: bool = False) -> None:
+         setup_controller.execute(
+             command=(
+-                "set -eu; if ! which freecad >/dev/null 2>&1; then "
+-                f"{_SUDO} apt-get update -qq; "
+-                f"{_SUDO} apt-get install -y --no-install-recommends freecad; fi"
+-            ), shell=True, timeout=600,
++                "set -eu; if ! command -v freecad >/dev/null 2>&1; then "
++                f"{_SUDO} apt-get -o DPkg::Lock::Timeout=120 update -qq; "
++                f"{_SUDO} apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends freecad; fi; "
++                "command -v freecad >/dev/null"
++            ), shell=True, check=True, timeout=600,
+         )
+-        setup_controller.execute(command="pkill -f freecad 2>/dev/null || true", shell=True, timeout=10)
++        setup_controller.execute(command="pkill -x freecad 2>/dev/null || true", shell=True, timeout=10)
+         setup_controller.execute(
+             command=f"mkdir -p {DESKTOP_DIR} {OUTPUT_DIR}; rm -f {OUTPUT_STEP} {OUTPUT_FCSTD}; rm -rf {EVAL_DIR_VM}",
+             shell=True, timeout=10,

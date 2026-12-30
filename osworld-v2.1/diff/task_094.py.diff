@@ -1,0 +1,104 @@
+--- before/evaluation_examples/task_class/task_094.py	2026-12-30 08:53:40.201459941 +0000
++++ after/evaluation_examples/task_class/task_094.py	2026-12-30 08:53:40.201486793 +0000
+@@ -42,6 +42,7 @@
+ from typing import TYPE_CHECKING, Optional
+ 
+ from desktop_env.task_base import BaseTask
++from desktop_env.evaluators.errors import EvaluationInfrastructureError
+ from desktop_env.file_source import asset
+ 
+ if TYPE_CHECKING:
+@@ -435,14 +436,18 @@
+         setup_controller.execute(
+             command=(
+                 "set -eu; "
+-                "if ! which solvespace-cli >/dev/null 2>&1 || ! which mpv >/dev/null 2>&1; then "
+-                "  echo '{CLIENT_PASSWORD}' | sudo -S apt-get update -qq 2>&1 | tail -3; "
+-                "  echo '{CLIENT_PASSWORD}' | sudo -S apt-get install -y --no-install-recommends solvespace mpv 2>&1 | tail -5; "
++                "if ! command -v solvespace >/dev/null 2>&1 "
++                "|| ! command -v solvespace-cli >/dev/null 2>&1 "
++                "|| ! command -v mpv >/dev/null 2>&1; then "
++                "  echo '{CLIENT_PASSWORD}' | sudo -S apt-get -o DPkg::Lock::Timeout=120 update -qq; "
++                "  echo '{CLIENT_PASSWORD}' | sudo -S apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends solvespace mpv; "
+                 "fi; "
+-                "which solvespace-cli || echo 'SOLVESPACE_CLI_NOT_FOUND'; "
+-                "which mpv || echo 'MPV_NOT_FOUND'"
++                "command -v solvespace >/dev/null && "
++                "command -v solvespace-cli >/dev/null && "
++                "command -v mpv >/dev/null"
+             ),
+             shell=True,
++            check=True,
+             timeout=600,
+         )
+ 
+@@ -472,8 +477,8 @@
+ 
+         # 5. Kill any leftover SolveSpace / mpv so we start from a clean state.
+         setup_controller.execute(
+-            command="pkill -f solvespace 2>/dev/null || true; "
+-                    "pkill -f mpv 2>/dev/null || true; "
++            command="pkill -x solvespace 2>/dev/null || true; "
++                    "pkill -x mpv 2>/dev/null || true; "
+                     "sleep 1",
+             shell=True,
+             timeout=5,
+@@ -486,6 +491,22 @@
+         setup_controller.launch(["solvespace"])
+ 
+     def evaluate(self, env: "DesktopEnv") -> float:
++        # --- 0. Infrastructure gate: solvespace-cli must be installed ---
++        try:
++            env.setup_controller.execute(
++                command="command -v solvespace-cli >/dev/null 2>&1",
++                shell=True,
++                check=True,
++                timeout=10,
++            )
++        except EvaluationInfrastructureError:
++            raise
++        except Exception as exc:
++            raise EvaluationInfrastructureError(
++                "solvespace-cli is unavailable in the evaluation VM",
++                subtype="task094_missing_solvespace_cli",
++            ) from exc
++
+         # --- 1. Freshness gate: agent's .slvs must exist and be new ---
+         fresh = _is_agent_output_fresh(env)
+         if fresh is False:
+@@ -507,9 +528,14 @@
+             env.setup_controller.execute(
+                 command=export_cmd, shell=True, timeout=120,
+             )
++        except EvaluationInfrastructureError:
++            raise
+         except Exception as e:
+             logger.error("[task_094] export pipeline raised: %s", e)
+-            return 0.0
++            raise EvaluationInfrastructureError(
++                "solvespace-cli export pipeline failed to execute",
++                subtype="task094_export_exec_failed",
++            ) from e
+ 
+         # --- 3. Pull all artifacts back to the host cache ---
+         pulls = [
+@@ -527,6 +553,19 @@
+         stl_local = pulled.get(CACHE_STL)
+         step_local = pulled.get(CACHE_STEP)
+         log_mesh_local = pulled.get(CACHE_LOG_MESH)
++        log_surf_local = pulled.get(CACHE_LOG_SURF)
++
++        for log_path in (log_mesh_local, log_surf_local):
++            if log_path and os.path.isfile(log_path):
++                try:
++                    log_text = open(log_path, "r", encoding="utf-8", errors="replace").read()
++                except OSError:
++                    log_text = ""
++                if "---RC=127---" in log_text:
++                    raise EvaluationInfrastructureError(
++                        "solvespace-cli exited with rc=127 (command not found)",
++                        subtype="task094_missing_solvespace_cli",
++                    )
+ 
+         if not (slvs_local and os.path.isfile(slvs_local)):
+             logger.error("[task_094] agent .slvs never pulled back; returning 0.0")

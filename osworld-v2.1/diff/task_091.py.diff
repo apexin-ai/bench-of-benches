@@ -1,0 +1,112 @@
+--- before/evaluation_examples/task_class/task_091.py	2026-12-30 08:53:40.199513853 +0000
++++ after/evaluation_examples/task_class/task_091.py	2026-12-30 08:53:40.199583160 +0000
+@@ -43,6 +43,7 @@
+ from pptx.enum.text import PP_ALIGN
+ from pptx.util import Inches
+ 
++from desktop_env.evaluators.errors import EvaluationInfrastructureError
+ from desktop_env.task_base import BaseTask
+ from desktop_env.controllers.website import prepare_stateful_website_urls
+ from desktop_env.evaluators.getters import get_vm_command_line, get_vm_file
+@@ -554,17 +555,11 @@
+ 
+ 
+ def _has_money_million(text: str, value: str) -> bool:
+-    # Accept forms like 40.9, $40.9, 40.9M, $40.9 M, etc.
+-    escaped = re.escape(value)
+-    money_pattern = rf"(?<![\d.])(?:\$\s*)?{escaped}(?:\s*m)?(?![\d.])"
+-    if _has_regex(text, money_pattern):
+-        return True
+-
+-    # Fallback: tolerate punctuation spacing and unit variants, but still avoid
+-    # matching longer numbers like 406 or 2060.
+-    compact_text = _norm(text).replace("$", "").replace(" ", "").replace(",", "")
+-    compact_value = value.replace(".", "")
+-    return f"{value.lower()}m" in compact_text or f"${value.lower()}m" in compact_text or compact_value in compact_text
++    # Accept forms like 40.9, $40.9, 40.9M, $40.9 M, $40.9 million, etc.
++    # Enforce numeric boundaries so e.g. 2.8 never matches 2028 or 12.8.
++    escaped = re.escape(value.strip())
++    money_pattern = rf"(?<!\d)(?<!\d\.)(?:\$\s*)?{escaped}(?:\s*(?:million|mn|m)\b)?(?!(?:\d|\.\d))"
++    return _has_regex(text, money_pattern)
+ 
+ 
+ 
+@@ -586,13 +581,9 @@
+ 
+ 
+ def _has_integer_value(text: str, value: str) -> bool:
+-    # Strict integer boundary check, e.g., 206 won't match 2060.
+-    escaped = re.escape(value)
+-    if _has_regex(text, rf"(?<![\d.]){escaped}(?![\d.])"):
+-        return True
+-
+-    compact_text = _norm(text).replace(" ", "").replace(",", "").replace(".", "")
+-    return value in compact_text
++    # Strict integer boundary check, e.g., 206 won't match 2060 or 20.6.
++    escaped = re.escape(value.strip().replace(",", ""))
++    return _has_regex(text, rf"(?<!\d)(?<!\d\.){escaped}(?!(?:\d|\.\d))")
+ 
+ 
+ def _has_numeric_literal(text: str, value: str, allow_leading_plus: bool = False) -> bool:
+@@ -1329,12 +1320,6 @@
+     os.unlink(result_path)
+ 
+ xvfb = None
+-if display != ":0":
+-    xvfb = subprocess.Popen(
+-        ["Xvfb", display, "-screen", "0", "1920x1080x24"],
+-        stdout=subprocess.DEVNULL,
+-        stderr=subprocess.DEVNULL,
+-    )
+ wps = None
+ errors = []
+ masks = []
+@@ -1494,6 +1479,20 @@
+         gray.close()
+ 
+ try:
++    if display != ":0":
++        xvfb = subprocess.Popen(
++            ["Xvfb", display, "-screen", "0", "1920x1080x24"],
++            stdout=subprocess.DEVNULL,
++            stderr=subprocess.DEVNULL,
++        )
++    else:
++        # Close any pre-existing WPS single-instance windows so mask deck opens in foreground.
++        subprocess.run(
++            ["bash", "-lc", "pkill -x wpp || true; pkill -x wps || true; pkill -f '[/]opt/kingsoft/wps-office' || true"],
++            stdout=subprocess.DEVNULL,
++            stderr=subprocess.DEVNULL,
++        )
++        time.sleep(1.0)
+     time.sleep(1.0)
+     env = os.environ.copy()
+     env["DISPLAY"] = display
+@@ -4200,12 +4199,26 @@
+             note=note,
+         )
+ 
++    valid_mask_count = (
++        sum(len(m) for m in bundle.text_masks.values())
++        + sum(len(m) for m in bundle.container_masks.values())
++    )
++    has_render_requests = bool(bundle.overlap_keys or bundle.containment_pairs or (
++        bundle.missing and bundle.missing != ["NO_RENDER_REQUESTS"]
++    ))
+     logger.info(
+-        "[Task091] Rendered visual gates summary: passed=%d/13 unknown_checks=%d missing_masks=%d",
++        "[Task091] Rendered visual gates summary: passed=%d/13 unknown_checks=%d missing_masks=%d valid_masks=%d",
+         passed_gates,
+         unknown_checks,
+         len(bundle.missing),
++        valid_mask_count,
+     )
++    if has_render_requests and valid_mask_count == 0:
++        raise EvaluationInfrastructureError(
++            "Task091 Section E visual rendering produced zero valid masks",
++            subtype="wps_visual_render_failed",
++            details={"missing_masks": len(bundle.missing), "unknown_checks": unknown_checks},
++        )
+     return pts
+ 
+ 

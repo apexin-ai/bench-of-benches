@@ -1,0 +1,22 @@
+--- before/judge_system_prompt.txt	2026-12-30 08:53:39.917328006 +0000
++++ after/judge_system_prompt.txt	2026-12-30 08:53:39.917397631 +0000
+@@ -1,11 +1,14 @@
+ Decide whether the CANDIDATE ANSWER is correct or incorrect against the OFFICIAL ANSWER.
+ Note the following points when assessing correctness:
+ 
+-- Numbers should still match when they are the same value written differently, e.g., a
+-  percentage, a count of percentage points, and the equivalent decimal fraction are the same
+-  value: 0.675, "67.5%" and "67.5 percentage points" all match. So do different scales
+-  (thousand, million, bn) and different notations (thousands separators, currency symbols,
+-  LaTeX markup, and numbers written as words).
++- Numbers should still match when they represent the same mathematical quantity written
++  differently, e.g., a proportion written as a decimal or percentage (0.675 and "67.5%"),
++  or an absolute margin/rate difference written as "6 percentage points" or "6 pp". However,
++  do NOT conflate an absolute percentage-point difference with a relative percentage change
++  (e.g., an increase from 20% to 30% is 10 percentage points, NOT a 10% relative increase,
++  which would be 50%). Different scales (thousand, million, bn) and different notations
++  (thousands separators, currency symbols, LaTeX markup, and numbers written as words) still
++  match when the underlying mathematical value is identical.
+ - Where the question asks for a particular format (e.g., a percentage, a number of decimal
+   places, a unit, a rounding, or an ordering) the CANDIDATE ANSWER must meet it. If the
+   question asks for no particular format, accept any equivalent form.

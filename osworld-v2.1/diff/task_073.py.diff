@@ -1,0 +1,59 @@
+--- before/evaluation_examples/task_class/task_073.py	2026-12-30 08:53:40.187426828 +0000
++++ after/evaluation_examples/task_class/task_073.py	2026-12-30 08:53:40.187461375 +0000
+@@ -19,7 +19,6 @@
+ 
+ VENUE_ID = "FrontierAI.cc/2026/Workshop"
+ TASK_073_COOKIE_FILE = "task_073_web_cookie.json"
+-REVIEWSPHERE_STATE_PATH = Path("/home/adlsdztony/codes/OSWorld-web/states/reviewsphere_web/reviewsphere_task_073_setup.json")
+ 
+ # Ground truth constraints
+ ACCEPTED_REVIEWERS = {
+@@ -189,7 +188,7 @@
+         "edgeBrowserConfig": {"maxPapersPerReviewer": 5, "minReviewersPerPaper": 3, "customMaxPapers": {}},
+         "knownConflicts": [
+             {"reviewer": "~Alice_Wang1", "author": "~Zhang_Tao1", "reason": "Co-authored within last 3 years (DBLP)"},
+-            {"reviewer": "~Bob_Martinez1", "author": "~Kim_Sooyeon1", "reason": "Co-PI on active NSF grant"},
++            {"reviewer": "~Bob_Martinez1", "author": "~Kim_Soo-yeon1", "reason": "Co-PI on active NSF grant"},
+         ],
+     }
+ 
+@@ -457,16 +456,6 @@
+ 
+ 
+ def _build_reviewsphere_state_envelope() -> Dict[str, Any]:
+-    if REVIEWSPHERE_STATE_PATH.exists():
+-        try:
+-            with REVIEWSPHERE_STATE_PATH.open("r", encoding="utf-8") as f:
+-                state = json.load(f)
+-            if isinstance(state, dict) and "data" in state:
+-                return state
+-            logger.warning("ReviewSphere seed state at %s did not contain a state envelope; using fallback builder", REVIEWSPHERE_STATE_PATH)
+-        except Exception as exc:
+-            logger.warning("Failed to load ReviewSphere seed state from %s: %s", REVIEWSPHERE_STATE_PATH, exc)
+-
+     reviewsphere_data = _build_openreview_state()
+     reviewsphere_data["user"]["role"] = "area_chair"
+     reviewsphere_data["venue"].update({
+@@ -591,12 +580,19 @@
+ 
+         assignment_inv = f"{VENUE_ID}/Reviewers/-/Assignment"
+ 
+-        # Extract assignments: paper_id -> [reviewer_ids]
++        # Extract unique assignments for valid papers and accepted reviewers
+         assignments = {}
++        seen_pairs = set()
++        valid_papers = set(PAPER_IDS)
+         for e in edges:
+             if e.get("invitation") == assignment_inv and not e.get("ddate"):
+-                pid = e["head"]
+-                rid = e["tail"]
++                pid = e.get("head")
++                rid = e.get("tail")
++                if pid not in valid_papers or rid not in ACCEPTED_REVIEWERS:
++                    continue
++                if (pid, rid) in seen_pairs:
++                    continue
++                seen_pairs.add((pid, rid))
+                 assignments.setdefault(pid, []).append(rid)
+ 
+         # Reviewer load

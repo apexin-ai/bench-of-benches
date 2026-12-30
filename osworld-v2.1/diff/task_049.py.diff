@@ -1,0 +1,31 @@
+--- before/evaluation_examples/task_class/task_049.py	2026-12-30 08:53:40.164743854 +0000
++++ after/evaluation_examples/task_class/task_049.py	2026-12-30 08:53:40.164773615 +0000
+@@ -52,6 +52,16 @@
+     return abs(first_center - second_center) <= tolerance
+ 
+ 
++def _task049_center_within_span(box: dict, row: list[dict]) -> bool:
++    """Require box horizontal center to fall within the horizontal span of row."""
++    if not row:
++        return False
++    center = int(box["x"]) + int(box["cx"]) / 2.0
++    left = min(int(item["x"]) for item in row)
++    right = max(int(item["x"]) + int(item["cx"]) for item in row)
++    return left <= center <= right
++
++
+ def _task049_endpoint_on_center_band(
+     point: tuple[int, int],
+     shape: dict,
+@@ -888,8 +898,9 @@
+                 _layout_topmost_bottommost(rects, "filter", "previous") and
+                 rows_y_aligned(middle) and
+                 _task049_left_to_right(middle) and
+-                _task049_centers_aligned(rects["filter"], rects["3x3conv"]) and
+-                _task049_centers_aligned(rects["previous"], rects["3x3conv"])
++                _task049_centers_aligned(rects["filter"], rects["previous"]) and
++                _task049_center_within_span(rects["filter"], middle) and
++                _task049_center_within_span(rects["previous"], middle)
+             )
+             arrows_ok = all(
+                 count_arrows(connectors, rects["previous"], "top", rects[k], "bottom") == 1 and

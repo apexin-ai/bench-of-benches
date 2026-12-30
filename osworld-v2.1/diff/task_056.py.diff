@@ -1,0 +1,111 @@
+--- before/evaluation_examples/task_class/task_056.py	2026-12-30 08:53:40.169539525 +0000
++++ after/evaluation_examples/task_class/task_056.py	2026-12-30 08:53:40.169570341 +0000
+@@ -290,7 +290,7 @@
+ OUT_PATH={q_out}
+ if [ ! -f "$MLT_PATH" ]; then exit 30; fi
+ MELT_BIN=""
+-for candidate in melt melt-7 /usr/bin/melt /usr/bin/melt-7 /snap/bin/melt /snap/bin/shotcut.melt /snap/shotcut/current/usr/bin/melt /var/lib/snapd/snap/bin/melt; do
++for candidate in melt melt-7 qmelt /usr/bin/melt /usr/bin/melt-7 /snap/bin/melt /snap/bin/shotcut.melt /snap/bin/shotcut.qmelt /snap/shotcut/current/usr/bin/melt /snap/shotcut/current/usr/bin/qmelt /var/lib/snapd/snap/bin/melt; do
+   if command -v "$candidate" >/dev/null 2>&1; then MELT_BIN=$(command -v "$candidate"); break; fi
+   if [ -x "$candidate" ]; then MELT_BIN="$candidate"; break; fi
+ done
+@@ -317,7 +317,14 @@
+         payload = _task056_run_guest_bash(env, retry_script, timeout_sec=timeout_sec * 2)
+     returncode = payload.get("returncode")
+     stderr = str(payload.get("error") or "")
+-    if re.search(r"requires a X11 environment|Failed to load (?:filter|producer)|cannot connect to display", stderr, re.I):
++    if re.search(
++        r"requires a X11 environment|cannot connect to display|"
++        r"Failed to load (?:filter|producer)\s+[\"']?"
++        r"(?:avformat|avformat-novalidate|dynamictext|qtext|affine|frei0r\.c0rners|color|colour|qtblend|xml|melt)"
++        r"(?:[\"'\s:]|$)",
++        stderr,
++        re.I,
++    ):
+         returncode = 127
+     reason_by_code = {
+         0: "ok",
+@@ -665,7 +672,7 @@
+         name = prop.get("name", "")
+         meaningful = (service == "affine" and name.startswith("transition.") and name in (
+             "transition.rect", "transition.fix_rotate_x", "transition.fix_rotate_y", "transition.fix_rotate_z")) or (
+-            service == "frei0r.c0rners" and name.isdigit()) or (service == "dynamictext" and name == "geometry")
++            service == "frei0r.c0rners" and name.isdigit()) or (service in ("dynamictext", "qtext") and name == "geometry")
+         if not meaningful:
+             continue
+         points = []
+@@ -684,6 +691,22 @@
+     return False
+ 
+ 
++def _task056_extract_title_text(element: ET.Element) -> str:
++    import html as _html
++    service = _task056_prop(element, "mlt_service")
++    if service == "dynamictext":
++        return " ".join(_task056_prop(element, "argument").split())
++    if service == "qtext":
++        raw = _task056_prop(element, "text")
++        if not raw:
++            raw_html = _task056_prop(element, "html")
++            raw_html = re.sub(r"<style\b[^>]*>.*?</style>", " ", raw_html, flags=re.I | re.S)
++            raw_html = re.sub(r"<[^>]+>", " ", raw_html)
++            raw = _html.unescape(raw_html)
++        return " ".join(raw.split())
++    return ""
++
++
+ def _task056_score_mlt_structure(mlt_local: str, resource_hashes: dict[str, str] | None = None) -> float:
+     """Score semantic roles reachable from the rendered project tractor."""
+     try:
+@@ -729,24 +752,34 @@
+             if not (begin - 0.035 <= a <= begin + 1.1 and abs(b - end) < 0.1 and b - a >= 1.5):
+                 continue
+             filters = p.findall("filter")
+-            text_ok = False
+-            for filt in filters:
+-                if _task056_prop(filt, "mlt_service") != "dynamictext":
+-                    continue
+-                if _task056_prop(filt, "disable") not in ("", "0", "false"):
+-                    continue
+-                if " ".join(_task056_prop(filt, "argument").split()) != title:
+-                    continue
+-                if _task056_prop(filt, "opacity") in ("0", "0.0"):
+-                    continue
+-                try:
+-                    f_start = _task056_frame(filt.get("in", ""), fps)
+-                    f_end = _task056_frame(filt.get("out", ""), fps) + 1 if filt.get("out") else source_out
+-                    text_ok = min(f_end, source_out) - max(f_start, source_in) >= 1.5 * fps
+-                except ValueError:
+-                    text_ok = False
++            text_ok = (
++                _task056_prop(p, "mlt_service") == "qtext"
++                and _task056_extract_title_text(p) == title
++                and _task056_prop(p, "opacity") not in ("0", "0.0")
++            )
++            if not text_ok:
++                for filt in filters:
++                    if _task056_prop(filt, "mlt_service") not in ("dynamictext", "qtext"):
++                        continue
++                    if _task056_prop(filt, "disable") not in ("", "0", "false"):
++                        continue
++                    if _task056_extract_title_text(filt) != title:
++                        continue
++                    if _task056_prop(filt, "opacity") in ("0", "0.0"):
++                        continue
++                    try:
++                        f_start = _task056_frame(filt.get("in", ""), fps)
++                        f_end = _task056_frame(filt.get("out", ""), fps) + 1 if filt.get("out") else source_out
++                        if min(f_end, source_out) - max(f_start, source_in) >= 1.5 * fps:
++                            text_ok = True
++                            break
++                    except ValueError:
++                        text_ok = False
+             try:
+-                motion_ok = any(_task056_active_animation(f, source_in, source_out, fps) for f in filters)
++                motion_ok = any(_task056_active_animation(f, source_in, source_out, fps) for f in filters) or (
++                    _task056_prop(p, "mlt_service") == "qtext"
++                    and _task056_active_animation(p, source_in, source_out, fps)
++                )
+             except ValueError:
+                 motion_ok = False
+             if text_ok and motion_ok:

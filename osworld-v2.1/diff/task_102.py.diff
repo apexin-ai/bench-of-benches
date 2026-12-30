@@ -1,0 +1,44 @@
+--- before/evaluation_examples/task_class/task_102.py	2026-12-30 08:53:40.205850218 +0000
++++ after/evaluation_examples/task_class/task_102.py	2026-12-30 08:53:40.205888264 +0000
+@@ -1361,6 +1361,27 @@
+     return None
+ 
+ 
++def _has_run_highlight(run) -> bool:
++    value = _effective_value(run, "highlight")
++    if value not in (None, "0", "false", "off", "none", "white"):
++        return True
++    color = (_effective_value(run, "color") or "").strip().upper()
++    for properties in _run_properties(run):
++        shading = properties.find(qn("w:shd"))
++        if shading is None:
++            continue
++        val = (shading.get(qn("w:val")) or "").strip().lower()
++        if val == "nil":
++            return False
++        fill = (shading.get(qn("w:fill")) or "").strip().upper()
++        if not fill or fill in ("AUTO", "NONE", "FFFFFF"):
++            return False
++        if color and fill == color:
++            return False
++        return bool(re.fullmatch(r"[0-9A-F]{6}", fill))
++    return False
++
++
+ def _is_visible_run(run):
+     if any(_effective_value(run, key) not in (None, "0", "false", "off")
+            for key in ("vanish", "webHidden", "specVanish")):
+@@ -1448,8 +1469,11 @@
+                     continue
+                 text = r.text or ""
+                 for key, property_name in properties.items():
+-                    value = _effective_value(r, property_name)
+-                    enabled = value not in (None, "0", "false", "off", "none", "white")
++                    if key == "highlight":
++                        enabled = _has_run_highlight(r)
++                    else:
++                        value = _effective_value(r, property_name)
++                        enabled = value not in (None, "0", "false", "off", "none", "white")
+                     if enabled or (not text.strip() and buffers[key]):
+                         buffers[key] += text
+                     else:

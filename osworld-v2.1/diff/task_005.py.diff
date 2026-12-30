@@ -1,0 +1,49 @@
+--- before/evaluation_examples/task_class/task_005.py	2026-12-30 08:53:40.142588039 +0000
++++ after/evaluation_examples/task_class/task_005.py	2026-12-30 08:53:40.142611452 +0000
+@@ -71,14 +71,13 @@
+ 
+ 
+ def _field_matches(key: str, submitted_val, gt_val) -> bool:
+-    if _is_number_like(submitted_val) and _is_number_like(gt_val):
+-        return Decimal(str(submitted_val).strip()) == Decimal(str(gt_val).strip())
+-
+     submitted = _normalize_field(key, submitted_val).strip().lower()
+     expected = _normalize_field(key, gt_val).strip().lower()
+-    if not submitted or not expected:
+-        return submitted == expected
+-    return submitted == expected or submitted in expected or expected in submitted
++    identifiers = {'phone', 'payee-phone', 'bank-card'}
++    if key not in identifiers and _is_number_like(submitted) and _is_number_like(expected):
++        left, right = Decimal(submitted), Decimal(expected)
++        return left.is_finite() and right.is_finite() and left == right
++    return submitted == expected
+ 
+ 
+ def _form_matches_gt(submitted: dict, gt: dict) -> bool:
+@@ -137,6 +136,7 @@
+ ) -> float:
+     valid_dates = set(gt_entries)
+     best_score_by_date = {date: 0.0 for date in valid_dates}
++    valid_date_counts = {date: 0 for date in valid_dates}
+     invalid_date_penalty = 0.0
+ 
+     for claim_index, claim in enumerate(submitted_claims):
+@@ -185,10 +185,16 @@
+         if attachments_valid and set(submitted_hashes) == set(expected_hashes):
+             claim_score += ATTACHMENT_SCORE
+ 
++        valid_date_counts[date_str] += 1
+         best_score_by_date[date_str] = max(best_score_by_date[date_str], claim_score)
+ 
+-    score = sum(best_score_by_date.values()) - invalid_date_penalty
+-    return max(0.0, min(1.0, score))
++    duplicate_date_penalty = sum(
++        INVALID_DATE_PENALTY * (count - 1)
++        for count in valid_date_counts.values()
++        if count > 1
++    )
++    score = sum(best_score_by_date.values()) - invalid_date_penalty - duplicate_date_penalty
++    return round(max(0.0, min(1.0, score)), 6)
+ 
+ 
+ class Task005(BaseTask):

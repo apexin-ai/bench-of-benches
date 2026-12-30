@@ -1,0 +1,14 @@
+--- before/evaluation_examples/task_class/task_024.py	2026-12-30 08:53:40.149799721 +0000
++++ after/evaluation_examples/task_class/task_024.py	2026-12-30 08:53:40.149834522 +0000
+@@ -720,9 +720,9 @@
+         pdf_expected_spec = {
+             'type': 'cloud_file',
+             'path': [asset('task_024/S6_AdmissionLetter_offer_letter_gt.pdf'),
+-                     asset('task_024/S8_PassportUpload_Passport_gt.pdf')],
++                     asset('task_024/Passport_new.pdf')],
+             'dest': ['S6_AdmissionLetter_offer_letter_gt.pdf',
+-                     'S8_PassportUpload_Passport_gt.pdf'],
++                     'Passport_new.pdf'],
+             'multi': True,
+             'gives': [0, 1],
+         }

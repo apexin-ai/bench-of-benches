@@ -1,0 +1,63 @@
+--- before/evaluation_examples/task_class/task_081.py	2026-12-30 08:53:40.191398870 +0000
++++ after/evaluation_examples/task_class/task_081.py	2026-12-30 08:53:40.191424194 +0000
+@@ -13,6 +13,7 @@
+ from desktop_env.controllers.website import build_website_url
+ from desktop_env.evaluators.model_client import generate_text
+ from desktop_env.file_source import asset, resolve_local_source
++from desktop_env.evaluators.errors import EvaluationInfrastructureError
+ from desktop_env.task_base import BaseTask
+ 
+ if TYPE_CHECKING:
+@@ -57,7 +58,7 @@
+ )
+ _TASK_STATISTICS_VALUE_RE = re.compile(
+     r"&\s*(?P<count>\d+)\s*\(\s*"
+-    r"(?P<percentage>\d+\.\d{2})\s*(?P<unit>\\%)?\s*\)\s*\\\\"
++    r"(?P<percentage>\d+(?:\.\d{1,2})?)\s*(?P<unit>\\%)?\s*\)\s*\\\\"
+ )
+ 
+ 
+@@ -173,6 +174,8 @@
+     def evaluate(self, env: "DesktopEnv") -> float:
+         try:
+             return self._evaluate_inner(env)
++        except EvaluationInfrastructureError:
++            raise
+         except Exception:
+             logger.exception("Task081 hosted evaluation failed")
+             return 0.0
+@@ -189,14 +192,20 @@
+             },
+         )
+         if not isinstance(live_state, dict):
+-            raise RuntimeError("Hosted state is unavailable or malformed")
++            raise EvaluationInfrastructureError(
++                "Hosted state is unavailable or malformed",
++                subtype="hosted_state_unavailable",
++            )
+ 
+         gt_local = getters.get_cloud_file(
+             env,
+             {"path": f"{_HF}/gt.json", "dest": "task081_gt.json"},
+         )
+         if not gt_local or not os.path.isfile(gt_local):
+-            raise RuntimeError("Task081 private ground truth could not be loaded")
++            raise EvaluationInfrastructureError(
++                "Task081 private ground truth could not be loaded",
++                subtype="ground_truth_unavailable",
++            )
+         with open(gt_local, encoding="utf-8") as handle:
+             gt_data = json.load(handle)
+         checks = gt_data.get("checks")
+@@ -204,7 +213,10 @@
+             isinstance(check, dict) and isinstance(check.get("id"), str)
+             for check in checks
+         ):
+-            raise RuntimeError("Task081 ground-truth checks are missing or malformed")
++            raise EvaluationInfrastructureError(
++                "Task081 ground-truth checks are missing or malformed",
++                subtype="ground_truth_malformed",
++            )
+ 
+         project = _get_seed_project(live_state)
+         tex = _get_main_tex(project)

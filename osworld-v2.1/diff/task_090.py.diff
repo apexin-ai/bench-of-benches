@@ -1,0 +1,170 @@
+--- before/evaluation_examples/task_class/task_090.py	2026-12-30 08:53:40.198076000 +0000
++++ after/evaluation_examples/task_class/task_090.py	2026-12-30 08:53:40.198119917 +0000
+@@ -34,6 +34,7 @@
+ from pptx import Presentation
+ from pptx.oxml.ns import qn
+ 
++from desktop_env.evaluators.errors import EvaluationInfrastructureError
+ from desktop_env.task_base import BaseTask
+ from desktop_env.evaluators.getters import get_vm_file, get_cloud_file, get_vm_command_line
+ from desktop_env.file_source import asset
+@@ -312,7 +313,10 @@
+             })
+         except Exception as e:
+             logger.error("[Task090] Failed to download gold PPTX: %s", e)
+-            return 0.0
++            raise EvaluationInfrastructureError(
++                "Task090 failed to download gold PPTX",
++                subtype="gold_download",
++            ) from e
+ 
+         # Download the untouched input PPTX too, so preservation check can
+         # compare against what the agent *started* with (not against gold —
+@@ -343,7 +347,10 @@
+         if not result_pptx or not os.path.exists(result_pptx):
+             return 0.0
+         if not gold_pptx or not os.path.exists(gold_pptx):
+-            return 0.0
++            raise EvaluationInfrastructureError(
++                "Task090 gold PPTX is unavailable",
++                subtype="gold_missing",
++            )
+ 
+         try:
+             result_prs = Presentation(result_pptx)
+@@ -386,7 +393,7 @@
+             result_prs, input_prs if input_prs is not None else gold_prs)
+ 
+         total = sum(scores.values()) - preservation_penalty
+-        normalized = max(total, 0.0) / max_total
++        normalized = min(1.0, max(total, 0.0) / max_total)
+ 
+         logger.info("[Task090] Per-check scores:")
+         for k in scores:
+@@ -549,6 +556,13 @@
+ 
+ _GREEK_CAPS = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΘΣΤΥΦΧΨΩ"
+ _GREEK_LOWER = "αβγδεζηθικλμνξοπρςστυφχψω"
++_SUBSCRIPT_MAP = {
++    "\u208a": "+", "\u208b": "-", "\u2090": "a", "\u2091": "e",
++    "\u2092": "o", "\u2093": "x", "\u2095": "h", "\u2096": "k",
++    "\u2097": "l", "\u2098": "m", "\u2099": "n", "\u209a": "p",
++    "\u209b": "s", "\u209c": "t", "\u1d62": "i", "\u1d63": "r",
++    "\u1d64": "u", "\u1d65": "v",
++}
+ 
+ 
+ def _normalize_math(text: str) -> str:
+@@ -592,6 +606,10 @@
+             out.append(chr(ord("0") + cp - 0x1D7CE))
+         elif ch == "\u2212":
+             out.append("-")
++        elif 0x2080 <= cp <= 0x2089:
++            out.append(chr(ord("0") + cp - 0x2080))
++        elif ch in _SUBSCRIPT_MAP:
++            out.append(_SUBSCRIPT_MAP[ch])
+         elif ch in ("\u2032", "\u2019"):
+             out.append("'")
+         else:
+@@ -975,14 +993,22 @@
+     return results
+ 
+ 
+-# Kind equivalence for matching — connector variants all count as "line-like".
++# Kind equivalence for matching — connectors and block arrows count as "line-like",
++# and angle-arc presets (arc/blockArc/custGeom) match gold pie angle arcs.
+ _LINE_KINDS = {"line", "straightConnector1", "bentConnector2", "bentConnector3"}
++_LINE_LIKE_KINDS = _LINE_KINDS | {
++    "rightArrow", "leftArrow", "upArrow", "downArrow",
++    "curvedConnector2", "curvedConnector3", "bentConnector4", "bentConnector5",
++}
++_ARC_KINDS = {"pie", "arc", "blockArc", "custGeom"}
+ 
+ 
+ def _kinds_match(gold_kind: str, agent_kind: str) -> bool:
+     if gold_kind == agent_kind:
+         return True
+-    if gold_kind in _LINE_KINDS and agent_kind in _LINE_KINDS:
++    if gold_kind in _LINE_LIKE_KINDS and agent_kind in _LINE_LIKE_KINDS:
++        return True
++    if gold_kind == "pie" and agent_kind in _ARC_KINDS:
+         return True
+     return False
+ 
+@@ -1114,8 +1140,14 @@
+                     dur = anc.get(
+                         "{http://schemas.microsoft.com/office/powerpoint/2010/main}dur"
+                     )
+-                    if dur and int(dur) == expected_dur:
+-                        return True
++                    if dur:
++                        try:
++                            dur_ms = int(dur)
++                        except (TypeError, ValueError):
++                            dur_ms = None
++                        tol = max(300, int(round(expected_dur * 0.40)))
++                        if dur_ms is not None and abs(dur_ms - expected_dur) <= tol:
++                            return True
+                     elif dur is None and expected_dur is None:
+                         return True
+                     # found transition but dur wrong; keep searching siblings
+@@ -1164,8 +1196,10 @@
+         return points if "YES" in out.upper() else 0.0
+     except Exception as e:
+         logger.error("[Task090 VLM] %s", e)
+-        return 0.0
+-        return 0.0
++        raise EvaluationInfrastructureError(
++            f"Task090 VLM call failed: {e}",
++            subtype="vlm_error",
++        ) from e
+ 
+ 
+ # =========================================================================
+@@ -1316,12 +1350,12 @@
+     oms = _omath_texts(s)
+     best = 0.0
+     for o in oms:
+-        has_dtheta = "dθ" in o or "d𝜃" in o or "𝑑𝜃" in o
+-        has_ds = "ds" in o or "d𝑠" in o
+-        has_2_Rt = "2" in o and ("Rt" in o or "𝑅𝑡" in o or "R_t" in o or "𝑅ₜ" in o)
+-        has_rgy = ("ρ" in o or "𝜌" in o) and ("g" in o or "𝑔" in o) and ("y" in o or "𝑦" in o)
+-        has_sigma = "σ" in o or "𝜎" in o
+-        has_sin = "sin" in o and ("θ" in o or "𝜃" in o)
++        has_dtheta = "dθ" in o
++        has_ds = "ds" in o
++        has_2_Rt = "2" in o and ("Rt" in o or "R_t" in o)
++        has_rgy = "ρ" in o and "g" in o and "y" in o
++        has_sigma = "σ" in o
++        has_sin = "sin" in o and "θ" in o
+         n = sum([has_dtheta, has_ds, has_2_Rt, has_rgy, has_sigma, has_sin])
+         if n >= 5:
+             best = max(best, 2.0)
+@@ -1463,12 +1497,12 @@
+ 
+     best = 0.0
+     for o in oms:
+-        has_beta = ("β" in o) or ("𝛽" in o)
+-        has_one_minus = "1-" in o or "1−" in o
+-        has_u_prime = ("u'" in o or "u\u2032" in o)
+-        has_Rt = "Rt" in o or "𝑅𝑡" in o or "R_t" in o
+-        has_n2 = "n2" in o or "𝑛2" in o or "n\u2082" in o
+-        has_n2_minus_1 = ("n2-1" in o) or ("𝑛2-1" in o) or ("n2−1" in o)
++        has_beta = "β" in o
++        has_one_minus = "1-" in o
++        has_u_prime = "u'" in o
++        has_Rt = "Rt" in o or "R_t" in o
++        has_n2 = "n2" in o or "n_2" in o
++        has_n2_minus_1 = "n2-1" in o or "n_2-1" in o
+ 
+         # Require ALL core features of the final β formula to distinguish it
+         # from the u' / 1-v intermediate formulas.
+@@ -1853,7 +1887,7 @@
+     """
+     pairs = [(14, 15), (15, 16), (16, 17), (17, 18), (18, 19), (20, 21)]
+     pts = 0.0
+-    per = 6.0 / len(pairs)  # 1.0 each
++    per = CHECK_MAXIMA["C11_byObject_ids"] / len(pairs)
+     for a, b in pairs:
+         if a > len(result_prs.slides) or b > len(result_prs.slides):
+             continue

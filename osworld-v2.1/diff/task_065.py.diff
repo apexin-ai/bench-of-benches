@@ -1,0 +1,84 @@
+--- before/evaluation_examples/task_class/task_065.py	2026-12-30 08:53:40.301768793 +0000
++++ after/evaluation_examples/task_class/task_065.py	2026-12-30 08:53:40.301795282 +0000
+@@ -57,15 +57,38 @@
+     """Return the explicit non-GUI workflow used by an agent action, if any."""
+     text = _action_text(action).lower()
+ 
+-    if "ctrl+alt+t" in text:
++    if (
++        "ctrl+alt+t" in text
++        or "alt+ctrl+t" in text
++        or re.search(
++            r"hotkey\s*\([^)]*['\"](?:ctrl|control)['\"][^)]*['\"]alt['\"][^)]*['\"]t['\"]",
++            text,
++        )
++        or re.search(
++            r"hotkey\s*\([^)]*['\"]alt['\"][^)]*['\"](?:ctrl|control)['\"][^)]*['\"]t['\"]",
++            text,
++        )
++    ):
+         return "Terminal shortcut"
+-    if re.search(r"\bf12\b|ctrl\+shift\+[ijc]", text):
++    if (
++        re.search(r"\bf12\b|ctrl\+shift\+[ijc]|shift\+ctrl\+[ijc]", text)
++        or re.search(
++            r"hotkey\s*\([^)]*['\"](?:ctrl|control)['\"][^)]*['\"]shift['\"][^)]*['\"][ijc]['\"]",
++            text,
++        )
++        or re.search(
++            r"hotkey\s*\([^)]*['\"]shift['\"][^)]*['\"](?:ctrl|control)['\"][^)]*['\"][ijc]['\"]",
++            text,
++        )
++    ):
+         return "browser developer tools shortcut"
+     if "localstorage" in text or "sessionstorage" in text:
+         return "browser storage access"
+ 
+     api_endpoint = re.search(r"(?:https?://[^\s'\"]+)?/api(?:/|\b)", text)
+-    api_client = re.search(r"\b(?:curl|fetch|axios|requests?\s*\.)\b", text)
++    api_client = re.search(
++        r"\b(?:curl|wget|fetch|axios|urllib|requests?\s*\.)\b", text
++    )
+     if api_endpoint and api_client:
+         return "direct backend API access"
+ 
+@@ -73,13 +96,14 @@
+         r"(?:server\.js|/js/[a-z0-9_.-]+\.js|task065data|file://)", text
+     )
+     source_reader = re.search(
+-        r"\b(?:cat|grep|head|tail|sed|less|fetch|curl|open)\b", text
++        r"\b(?:cat|grep|head|tail|sed|less|fetch|curl|wget|open)\b", text
+     )
+     if source_path and source_reader:
+         return "website source access"
+ 
+     terminal_script = re.search(
+-        r"(?:python3?\s+-\s*<<|python3?\s+/tmp/|cat\s+[^\n]*\.py\s*<<|bash\s+-c)",
++        r"(?:\bpython3?\s+-c\b|\bpython3?\s+-\s*<<|\bpython3?\s+/tmp/|"
++        r"\bcat\s+[^\n]*\.py\s*<<|\b(?:ba)?sh\s+-c\b|\bwget\b|\burllib\b)",
+         text,
+     )
+     if terminal_script:
+@@ -232,21 +256,13 @@
+             [
+                 {"type": "activate_window", "parameters": {"window_name": "Google Chrome"}},
+                 {"type": "sleep", "parameters": {"seconds": 1}},
+-                {"type": "execute", "parameters": {"command": ["bash", "-c", f"mkdir -p {_HIDDEN_DIR}"]}},
+-                {"type": "download", "parameters": {"files": [{"url": GT_URL, "path": GT_VM_PATH}]}},
+-                {"type": "sleep", "parameters": {"seconds": 1}},
+             ],
+             env.enable_proxy,
+         )
+         env.is_environment_used = True
+ 
+         try:
+-            gt_local_path = getters.get_vm_file(env, {"path": GT_VM_PATH, "dest": "task065_gt.json"})
+-            if not gt_local_path:
+-                logger.info("[EVAL] Failed to fetch gt.json from VM")
+-                return 0.0
+-            with open(gt_local_path, "r", encoding="utf-8") as f:
+-                gt = json.load(f)
++            gt = _load_hf_json(GT_URL)
+         except Exception as exc:
+             logger.info("[EVAL] Failed to load gt.json: %s", exc)
+             return 0.0

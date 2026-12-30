@@ -1,0 +1,74 @@
+--- before/evaluation_examples/task_class/task_043.py	2026-12-30 08:53:40.158910410 +0000
++++ after/evaluation_examples/task_class/task_043.py	2026-12-30 08:53:40.158938635 +0000
+@@ -221,7 +221,7 @@
+      ["2026-03-03"], 60, ENG_4),
+     ("M06", "API Integration Workshop",
+      ["2026-03-05"], 90,
+-     ["Priya Sharma", "Raj Patel", "Sophie Turner", "James Mitchell"]),
++     ["Priya Sharma", "Raj Patel", "Sophie Turner", "Marcus Wong", "James Mitchell"]),
+     ("M07", "Design-QA Handoff",
+      ["2026-03-03", "2026-03-10"], 30,
+      ["James Mitchell", "Lena Kowalski", "Sophie Turner"]),
+@@ -259,7 +259,7 @@
+     ("M19", "Cross-Team Integration Test",
+      ["2026-03-10"], 90,
+      ["Alex Chen", "Lena Kowalski", "James Mitchell",
+-      "Sophie Turner", "Priya Sharma", "Raj Patel"]),
++      "Sophie Turner", "Priya Sharma", "Raj Patel", "Marcus Wong"]),
+     ("M20", "Product Demo Dry Run",
+      ["2026-03-11"], 60,
+      ["Alex Chen", "James Mitchell", "Claire Dubois", "Sophie Turner"]),
+@@ -482,6 +482,31 @@
+     return False
+ 
+ 
++def _align_initial_calendar_state(state: dict) -> dict:
++    """Ensure initial calendar_state matches meetings.doc for M06/M19 (include Marcus Wong)."""
++    import copy
++
++    aligned = copy.deepcopy(state)
++    events = aligned.get("data", {}).get("events", [])
++    if not isinstance(events, list):
++        return aligned
++    marcus_email = "marcus.wong@phoenixteam.com"
++    target_titles = ("API Integration Workshop", "Cross-Team Integration Test")
++    for ev in events:
++        if not isinstance(ev, dict):
++            continue
++        title = ev.get("title", "")
++        if not isinstance(title, str):
++            continue
++        if any(_summary_match(t, title) for t in target_titles):
++            guests = ev.get("guests")
++            if isinstance(guests, list):
++                existing = {g.strip().casefold() for g in guests if isinstance(g, str)}
++                if marcus_email not in existing:
++                    guests.append(marcus_email)
++    return aligned
++
++
+ def _score_calendar_state(state: dict) -> dict:
+     """Deterministic scoring, also usable for saved-state regression tests."""
+     try:
+@@ -611,11 +636,19 @@
+         setup_controller.launch(["google-chrome", "--remote-debugging-port=1337"])
+         setup_controller.launch(["socat", "tcp-listen:9222,fork", "tcp:localhost:1337"])
+ 
+-        # Load initial (broken) calendar state and teamchat state into web apps
++        # Load initial (broken) calendar state (aligned with meetings.doc for M06/M19) and teamchat state
++        from desktop_env.evaluators.getters.file import get_cloud_file as _get_cloud_file_setup
++
++        cal_state_path = _get_cloud_file_setup(setup_controller, {
++            "path": asset("task_043/calendar_state.json"),
++            "dest": "task_043_calendar_state.json",
++        })
++        with open(cal_state_path, "r", encoding="utf-8") as _f:
++            cal_state = _align_initial_calendar_state(json.load(_f))
+         urls_to_open = prepare_stateful_website_urls(
+             app=None,
+             state=[
+-                asset("task_043/calendar_state.json"),
++                cal_state,
+                 asset("task_043/teamchat_state.json"),
+             ],
+             cache_dir=setup_controller.cache_dir,

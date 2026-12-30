@@ -1,0 +1,40 @@
+--- before/evaluation_examples/task_class/task_025.py	2026-12-30 08:53:40.150989684 +0000
++++ after/evaluation_examples/task_class/task_025.py	2026-12-30 08:53:40.151020337 +0000
+@@ -386,9 +386,11 @@
+                      "unexpected_filled_fields": not expected and actual}
+             if not valid[category]:
+                 raise ValueError(f"field {field_id} cannot be classified as {category}")
+-    missing = {key for key, field in fields.items()
+-               if field["expected_value"] and not field["result_value"]}
+-    if set(judged["missing_fields"]) != missing:
++    required_missing = {
++        key for key, field in fields.items()
++        if field["expected_value"] and not field["result_value"] and not field.get("expected_zero_like")
++    }
++    if not required_missing.issubset(set(judged["missing_fields"])):
+         raise ValueError("judgment omits a required blank field")
+     if judged["passed"] != (not seen):
+         raise ValueError("passed is inconsistent with the error lists")
+@@ -425,14 +427,18 @@
+     expected_fields = expected_json.get("fields", {})
+     result_fields = result_json.get("fields", {})
+ 
+-    expected_non_empty = {
+-        key for key, value in expected_fields.items()
+-        if isinstance(value, dict) and value.get("value", "") != ""
+-    }
++    optional_omitted_540nr = {"540NR_form_3023", "540NR_form_5017"}
+     result_non_empty = {
+         key for key, value in result_fields.items()
+         if isinstance(value, dict) and value.get("value", "") != ""
+     }
++    expected_non_empty = {
++        key for key, value in expected_fields.items()
++        if isinstance(value, dict)
++        and value.get("value", "") != ""
++        and not (form_name == "540NR" and key in optional_omitted_540nr and key not in result_non_empty)
++        and not (_is_zero_like(str(value.get("value", ""))) and key not in result_non_empty)
++    }
+     union_keys = sorted(expected_non_empty | result_non_empty)
+ 
+     union_fields: dict[str, dict[str, Any]] = {}

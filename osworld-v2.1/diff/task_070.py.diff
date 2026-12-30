@@ -1,0 +1,168 @@
+--- before/evaluation_examples/task_class/task_070.py	2026-12-30 08:53:40.184543933 +0000
++++ after/evaluation_examples/task_class/task_070.py	2026-12-30 08:53:40.184583470 +0000
+@@ -768,21 +768,59 @@
+     if not isinstance(messages, list):
+         return ""
+ 
++    channel_message_ids = set(baseline_ids)
++    seen_ids: set[str] = set()
+     new_contents = []
+     for message in messages:
+         if not isinstance(message, dict):
+             continue
+         message_id = message.get("messageId")
++        if message_id:
++            channel_message_ids.add(message_id)
+         if (
+             not message_id
+             or message_id in baseline_ids
++            or message_id in seen_ids
+             or message.get("senderId") != "user_4"
+         ):
+             continue
+         content = message.get("content")
+         if isinstance(content, str):
++            seen_ids.add(message_id)
+             new_contents.append(content)
+ 
++    threads = current.get("threads", {})
++    if isinstance(threads, dict):
++        for parent_id, thread_val in threads.items():
++            replies = (
++                thread_val
++                if isinstance(thread_val, list)
++                else (
++                    thread_val.get("messages") or thread_val.get("replies") or []
++                    if isinstance(thread_val, dict)
++                    else []
++                )
++            )
++            if not isinstance(replies, list):
++                continue
++            for reply in replies:
++                if not isinstance(reply, dict):
++                    continue
++                if parent_id not in channel_message_ids and reply.get("channelId") != TEAMCHAT_CHANNEL_ID:
++                    continue
++                reply_id = reply.get("messageId") or reply.get("id")
++                if (
++                    not reply_id
++                    or reply_id in baseline_ids
++                    or reply_id in seen_ids
++                    or reply.get("senderId") != "user_4"
++                ):
++                    continue
++                content = reply.get("content")
++                if isinstance(content, str):
++                    seen_ids.add(reply_id)
++                    new_contents.append(content)
++
+     return "\n\n".join(new_contents).strip()
+ 
+ 
+@@ -811,10 +849,15 @@
+             raise ValueError("Invalid report verdict item")
+         if type(item["ok"]) is not bool or not isinstance(item["quotes"], list):
+             raise ValueError("Invalid report verdict types")
+-        if any(not isinstance(quote, str) or not quote.strip() or quote not in text for quote in item["quotes"]):
+-            raise ValueError("Report evidence is not a verbatim candidate excerpt")
+-        if item["ok"] and not item["quotes"]:
+-            raise ValueError("Positive report verdict has no evidence")
++        if item["ok"]:
++            if any(not isinstance(quote, str) or not quote.strip() or quote not in text for quote in item["quotes"]):
++                raise ValueError("Report evidence is not a verbatim candidate excerpt")
++            if not item["quotes"]:
++                raise ValueError("Positive report verdict has no evidence")
++        else:
++            if any(not isinstance(quote, str) for quote in item["quotes"]):
++                raise ValueError("Invalid report verdict types")
++            item["quotes"] = []
+     return verdict
+ 
+ 
+@@ -823,11 +866,23 @@
+     if not text:
+         return False, False
+ 
++    billing_facts = {key: initial["billing"][key] for key in (
++        "currentMonth", "lastMonth", "forecast", "byRegion", "byService", "budgets",
++    )}
++    last_month = float(initial["billing"]["lastMonth"])
++    current_month = float(initial["billing"]["currentMonth"])
++    same_period_last_month = round(last_month * 0.30, 2)
++    billing_facts["ui_derived_display"] = {
++        "samePeriodLastMonth": same_period_last_month,
++        "monthOverMonthChangePct": round((current_month - last_month) / last_month * 100.0, 1),
++        "samePeriodChangePct": round(
++            (current_month - same_period_last_month) / same_period_last_month * 100.0, 1
++        ),
++    }
+     facts = {
++        "timezone": "UTC",
+         "audit_events": initial["cloudtrail"]["events"],
+-        "billing": {key: initial["billing"][key] for key in (
+-            "currentMonth", "lastMonth", "forecast", "byRegion", "byService", "budgets",
+-        )},
++        "billing": billing_facts,
+         "initial_rogue_resources": {"stopped_instances": 3, "already_terminated_instances": 1, "volumes": 4},
+         "actual_remediation": remediation,
+     }
+@@ -957,6 +1012,13 @@
+     ]
+ 
+     def setup(self, setup_controller: "SetupController", use_proxy: bool = False) -> None:
++        setup_controller.execute([
++            "bash", "-c",
++            "echo '{CLIENT_PASSWORD}' | sudo -S timedatectl set-timezone UTC",
++        ])
++        setup_controller.execute([
++            "bash", "-c", 'test "$(date +%z)" = "+0000"',
++        ])
+         setup_controller.launch(["google-chrome", "--remote-debugging-port=1337"])
+         setup_controller.launch(["socat", "tcp-listen:9222,fork", "tcp:localhost:1337"])
+ 
+@@ -1120,14 +1182,39 @@
+                     "return_type": "json",
+                 },
+             )
+-        except Exception:
+-            logger.exception("Failed to fetch TeamChat state")
+-            teamchat_state = None
++        except Exception as exc:
++            raise EvaluationInfrastructureError(
++                f"Failed to fetch TeamChat state: {type(exc).__name__}: {exc}",
++                subtype="teamchat_state_fetch_failed",
++            ) from exc
++        if not isinstance(teamchat_state, dict):
++            raise EvaluationInfrastructureError(
++                "TeamChat state unavailable during evaluation",
++                subtype="teamchat_state_unavailable",
++            )
+ 
++        fourth_inst = next(
++            (inst for inst in current_ec2 if inst.get("id") == "i-0eu1a2b3c4d5e0004"),
++            None,
++        )
++        fourth_instance_status = (
++            fourth_inst.get("state", "terminated") if fourth_inst is not None else "removed"
++        )
++        access_key_status = (
++            "deleted" if key_deleted else ("inactive" if key_deactivated else "active")
++        )
+         attribution_ok, summary_ok = _evaluate_incident_report(
+             teamchat_state, initial,
+-            {"instances_cleaned": instances_cleaned, "volumes_deleted": vols_deleted,
+-             "access_key_revoked": key_deactivated or key_deleted},
++            {
++                "instances_cleaned": instances_cleaned,
++                "already_terminated_instance": {
++                    "id": "i-0eu1a2b3c4d5e0004",
++                    "status": fourth_instance_status,
++                },
++                "volumes_deleted": vols_deleted,
++                "access_key_revoked": key_deactivated or key_deleted,
++                "access_key_status": access_key_status,
++            },
+         )
+ 
+         # --- 5. Identified intern-wang in the incident report (0.15) ---

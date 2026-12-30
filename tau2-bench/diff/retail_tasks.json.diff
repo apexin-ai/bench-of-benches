@@ -1,0 +1,20 @@
+--- before/tasks/retail_tasks.json	2026-12-30 08:53:39.773306141 +0000
++++ after/tasks/retail_tasks.json	2026-12-30 08:53:39.773387356 +0000
+@@ -30,7 +30,7 @@
+             "new_item_ids": [
+               "8363011723"
+             ],
+-            "payment_method_id": "credit_card_8105988"
++            "payment_method_id": "credit_card_3951670"
+           },
+           "info": null
+         },
+@@ -47,7 +47,7 @@
+               "5606522780",
+               "6245746168"
+             ],
+-            "payment_method_id": "credit_card_8105988"
++            "payment_method_id": "credit_card_3951670"
+           },
+           "info": null
+         },

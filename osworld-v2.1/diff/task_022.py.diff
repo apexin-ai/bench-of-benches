@@ -1,0 +1,99 @@
+--- before/evaluation_examples/task_class/task_022.py	2026-12-30 08:53:40.148458980 +0000
++++ after/evaluation_examples/task_class/task_022.py	2026-12-30 08:53:40.148488391 +0000
+@@ -24,6 +24,7 @@
+ 
+ import json
+ import logging
++from pathlib import Path
+ from typing import TYPE_CHECKING, Any, Dict, List, Optional
+ 
+ from desktop_env.task_base import BaseTask
+@@ -481,6 +482,29 @@
+ shutil.rmtree("/home/user/Documents/Downloads", ignore_errors=True)
+ PY"""
+         ])
++        # Pull expected hash manifest onto host cache via SetupController stdout capture,
++        # remove the VM /tmp copy unconditionally, and verify non-empty JSON fail-closed.
++        host_manifest_name = "task_022_expected_hashes_host.json"
++        host_manifest = Path(setup_controller.cache_dir) / host_manifest_name
++        host_manifest.parent.mkdir(parents=True, exist_ok=True)
++        try:
++            setup_controller.execute(
++                ["cat", EXPECTED_HASHES_PATH],
++                stdout=host_manifest_name,
++                quiet=True,
++                check=True,
++            )
++        finally:
++            setup_controller.execute(["rm", "-f", EXPECTED_HASHES_PATH])
++        if not host_manifest.is_file():
++            raise RuntimeError("Task022 setup failed: host expected hash manifest not captured")
++        parsed_manifest = json.loads(host_manifest.read_text(encoding="utf-8"))
++        if (
++            not isinstance(parsed_manifest, dict)
++            or not isinstance(parsed_manifest.get("documents"), dict)
++            or not parsed_manifest["documents"]
++        ):
++            raise RuntimeError("Task022 setup failed: captured host expected hash manifest is empty or invalid")
+ 
+         # ============================================================
+         # Step 10: Patch LoanHub to persist uploaded file SHA-256 hashes
+@@ -664,11 +688,11 @@
+         setup_controller.execute([
+             "bash", "-lc",
+             r"""set +e
+-pkill -f 'socat .*tcp-listen:9222' 2>/dev/null
+-pkill -f 'socat .*9222' 2>/dev/null
+-pkill -f '/tmp/task_022_chrome_profile' 2>/dev/null
++pkill -f '[s]ocat .*tcp-listen:9222' 2>/dev/null
++pkill -f '[s]ocat .*9222' 2>/dev/null
++pkill -f '/tmp/task_022_[c]hrome_profile' 2>/dev/null
+ for port in 8081 8082 8083 8084 8085 8086 1337 9222; do
+-    pkill -f "python3 -m http.server ${port} --directory /home/user/self_hosted_websites" 2>/dev/null
++    pkill -f "[p]ython3 -m http.server ${port} --directory /home/user/self_hosted_websites" 2>/dev/null
+     fuser -k "${port}/tcp" 2>/dev/null
+ done
+ rm -rf /tmp/task_022_chrome_profile
+@@ -857,21 +881,15 @@
+         return None
+ 
+     def _load_expected_hashes(self, env: "DesktopEnv") -> Dict[str, List[str]]:
+-        """Fetch the hidden setup-time expected SHA-256 manifest."""
++        """Read the host-stored expected SHA-256 manifest (never trusting VM /tmp)."""
+         try:
+-            local_path = get_vm_file(
+-                env,
+-                {
+-                    "path": EXPECTED_HASHES_PATH,
+-                    "dest": "task_022_expected_hashes.json",
+-                    "time_suffix": True,
+-                },
+-            )
+-            if not local_path:
+-                logger.warning("Expected hash manifest not found")
++            cache_dir = getattr(env, "cache_dir", None)
++            host_manifest = Path(cache_dir) / "task_022_expected_hashes_host.json" if cache_dir else None
++            if host_manifest is None or not host_manifest.is_file():
++                logger.warning("Host-side expected hash manifest not found")
+                 return {}
+ 
+-            with open(local_path, "r", encoding="utf-8") as f:
++            with open(host_manifest, "r", encoding="utf-8") as f:
+                 raw_manifest = json.load(f)
+         except Exception as e:
+             logger.warning(f"Failed to load expected hash manifest: {e}")
+@@ -965,10 +983,11 @@
+                 1 for digest in category_expected_hashes if digest in uploaded_hashes
+             )
+             matched_count = min(matched_count, expected_count)
+-            matched_counts[category] = matched_count
+-            doc_score += matched_count * 2
++            extra_uploads = max(0, len(uploaded_files) - matched_count)
++            matched_counts[category] = matched_count if extra_uploads == 0 else 0
++            doc_score += max(0, matched_count - extra_uploads) * 2
+ 
+-            if matched_count == expected_count:
++            if matched_count == expected_count and extra_uploads == 0:
+                 categories_correct += 1
+ 
+             logger.info(

@@ -1,0 +1,170 @@
+--- before/evaluation_examples/task_class/task_057.py	2026-12-30 08:53:40.170820219 +0000
++++ after/evaluation_examples/task_class/task_057.py	2026-12-30 08:53:40.170868319 +0000
+@@ -19,6 +19,7 @@
+ import numpy as np
+ import requests
+ from PIL import Image
++from desktop_env.evaluators.errors import EvaluationInfrastructureError
+ from desktop_env.task_base import BaseTask
+ from desktop_env.evaluators import getters
+ from desktop_env.controllers.website import build_website_url
+@@ -420,6 +421,8 @@
+     def evaluate(self, env: "DesktopEnv") -> float:
+         try:
+             return self._evaluate_inner(env)
++        except EvaluationInfrastructureError:
++            raise
+         except Exception:
+             logger.exception("Task057 evaluate failed")
+             return 0.0
+@@ -519,6 +522,11 @@
+             gt_bib_text=_safe_read_text(gt_bib_local) if _is_nonempty_file(gt_bib_local) else "",
+         )
+ 
++        if not _is_nonempty_file(gt_pdf_local):
++            raise EvaluationInfrastructureError(
++                "Task057 reference GT PDF missing or empty",
++                subtype="task057_gt_pdf_missing",
++            )
+         compiled = _score_compiled_report(gt_pdf_local, delivered_pdf_local)
+         # Keep 60/30/10 overall; table correctness has a dedicated content weight.
+         visual_score = 45.0 * compiled["pdf_style"] + 15.0 * compiled["figure_style"]
+@@ -689,8 +697,11 @@
+                     color = np.repeat(color, 3)
+                 if not crop.size:
+                     continue
+-                matching = np.linalg.norm(crop.astype(float) / 255 - color, axis=2) < 1.2
+-                if not matching.any() or float(matching.mean()) > .985:
++                dists = np.linalg.norm(crop.astype(float) / 255 - color, axis=2)
++                bg_dist = float(np.percentile(dists, 75))
++                fg_dist = float(dists.min())
++                near_frac = float((dists < 0.12).mean())
++                if bg_dist < 0.15 or near_frac > .985 or fg_dist > bg_dist - max(0.08, 0.15 * bg_dist):
+                     continue
+                 for code, _, origin, box in span["chars"]:
+                     rect = fitz.Rect(box)
+@@ -774,11 +785,83 @@
+     return True
+ 
+ 
++def _pair_compiled_figures(expected_figures: list[dict], predicted_figures: list[dict]) -> list[dict | None]:
++    """Assign each expected figure to at most one predicted figure by content, style, and aspect."""
++    n_exp, n_pred = len(expected_figures), len(predicted_figures)
++    if n_exp == 0 or n_pred == 0:
++        return [None] * n_exp
++    scores: list[list[float]] = []
++    for exp in expected_figures:
++        eb = exp.get("bbox", (0, 0, 1, 1))
++        ew = max(float(eb[2]) - float(eb[0]), 1.0)
++        eh = max(float(eb[3]) - float(eb[1]), 1.0)
++        row = []
++        for pred in predicted_figures:
++            pb = pred.get("bbox", (0, 0, 1, 1))
++            pw = max(float(pb[2]) - float(pb[0]), 1.0)
++            ph = max(float(pb[3]) - float(pb[1]), 1.0)
++            ar_diff = abs((ew / eh) - (pw / ph)) / max(ew / eh, pw / ph, 1e-6)
++            size_sim = max(0.0, 1.0 - min(1.0, ar_diff))
++            same_page = 0.05 if exp.get("page") == pred.get("page") else 0.0
++            content_ok = 1.0 if _compiled_figure_content_matches(exp["image"], pred["image"]) else 0.0
++            style_sim = _compiled_style(exp["image"], pred["image"])
++            row.append(2.0 * content_ok + style_sim + 0.25 * size_sim + same_page)
++        scores.append(row)
++    if n_exp <= 6 and n_pred <= 12:
++        best_score = -1.0
++        best_assign: list[int | None] = [None] * n_exp
++        used = [False] * n_pred
++        current: list[int | None] = [None] * n_exp
++
++        def _dfs(idx: int, acc: float, skips_left: int) -> None:
++            nonlocal best_score, best_assign
++            if idx == n_exp:
++                if acc > best_score:
++                    best_score = acc
++                    best_assign = list(current)
++                return
++            for j in range(n_pred):
++                if not used[j]:
++                    used[j] = True
++                    current[idx] = j
++                    _dfs(idx + 1, acc + scores[idx][j], skips_left)
++                    used[j] = False
++                    current[idx] = None
++            if skips_left > 0:
++                current[idx] = None
++                _dfs(idx + 1, acc, skips_left - 1)
++
++        _dfs(0, 0.0, max(0, n_exp - n_pred))
++        return [predicted_figures[j] if j is not None else None for j in best_assign]
++    result: list[dict | None] = [None] * n_exp
++    used_exp: set[int] = set()
++    used_pred: set[int] = set()
++    candidates = sorted(
++        ((scores[i][j], i, j) for i in range(n_exp) for j in range(n_pred)),
++        reverse=True,
++    )
++    for _, i, j in candidates:
++        if i not in used_exp and j not in used_pred:
++            used_exp.add(i)
++            used_pred.add(j)
++            result[i] = predicted_figures[j]
++    return result
++
++
+ def _score_compiled_report(reference_pdf: str, candidate_pdf: str) -> dict:
+-    expected = _compiled_pdf_evidence(reference_pdf)
+-    predicted = _compiled_pdf_evidence(candidate_pdf)
++    try:
++        expected = _compiled_pdf_evidence(reference_pdf)
++    except Exception as exc:
++        raise EvaluationInfrastructureError(
++            f"Task057 reference PDF unreadable: {exc}",
++            subtype="task057_reference_pdf_unreadable",
++        ) from exc
+     if len(expected["tables"]) != 1 or not expected["tables"][0]:
+-        raise ValueError("Task057 reference PDF must contain one readable benchmark table")
++        raise EvaluationInfrastructureError(
++            "Task057 reference PDF must contain one readable benchmark table",
++            subtype="task057_reference_pdf_invalid",
++        )
++    predicted = _compiled_pdf_evidence(candidate_pdf)
+     table_correct = len(predicted["tables"]) == 1 and predicted["tables"][0] == expected["tables"][0]
+     reference_units = _compiled_content_units(expected["content_text"])
+     candidate_units = _compiled_content_units(predicted["content_text"])
+@@ -795,9 +878,11 @@
+         pdf_style += (2 * _compiled_style(first, second) + margins) / (3 * page_count)
+     figure_style, figure_matches = 0.0, []
+     weights = tuple(TASK057_FIG_ASSET_WEIGHTS.values())
+-    for index, (figure, weight) in enumerate(zip(expected["figures"], weights)):
+-        if index < len(predicted["figures"]):
+-            image = predicted["figures"][index]["image"]
++    expected_targets = expected["figures"][:len(weights)]
++    paired_predicted = _pair_compiled_figures(expected_targets, predicted["figures"])
++    for figure, weight, matched_pred in zip(expected_targets, weights, paired_predicted):
++        if matched_pred is not None:
++            image = matched_pred["image"]
+         elif figure["page"] < len(predicted["pages"]):
+             x0, y0, x1, y1 = (round(value * 2) for value in figure["bbox"])
+             image = predicted["pages"][figure["page"]][y0:y1, x0:x1]
+@@ -1027,14 +1112,14 @@
+     """HSV histogram similarity in [0,1] emphasizing hue/saturation style."""
+     gt_hsv = np.asarray(Image.fromarray(gt_rgb).convert("HSV"), dtype=np.uint8)
+     pr_hsv = np.asarray(Image.fromarray(pred_rgb).convert("HSV"), dtype=np.uint8)
+-    gt_h = np.histogram(gt_hsv[:, :, 0], bins=24, range=(0, 256), density=True)[0]
+-    pr_h = np.histogram(pr_hsv[:, :, 0], bins=24, range=(0, 256), density=True)[0]
+-    gt_s = np.histogram(gt_hsv[:, :, 1], bins=12, range=(0, 256), density=True)[0]
+-    pr_s = np.histogram(pr_hsv[:, :, 1], bins=12, range=(0, 256), density=True)[0]
+-    gt_v = np.histogram(gt_hsv[:, :, 2], bins=8, range=(0, 256), density=True)[0]
+-    pr_v = np.histogram(pr_hsv[:, :, 2], bins=8, range=(0, 256), density=True)[0]
+-    gt_vec = np.concatenate([gt_h, gt_s, gt_v])
+-    pr_vec = np.concatenate([pr_h, pr_s, pr_v])
++    gt_h = np.histogram(gt_hsv[:, :, 0], bins=24, range=(0, 256), density=False)[0]
++    pr_h = np.histogram(pr_hsv[:, :, 0], bins=24, range=(0, 256), density=False)[0]
++    gt_s = np.histogram(gt_hsv[:, :, 1], bins=12, range=(0, 256), density=False)[0]
++    pr_s = np.histogram(pr_hsv[:, :, 1], bins=12, range=(0, 256), density=False)[0]
++    gt_v = np.histogram(gt_hsv[:, :, 2], bins=8, range=(0, 256), density=False)[0]
++    pr_v = np.histogram(pr_hsv[:, :, 2], bins=8, range=(0, 256), density=False)[0]
++    gt_vec = np.concatenate([hist / max(float(hist.sum()), 1.0) for hist in (gt_h, gt_s, gt_v)]) / 3.0
++    pr_vec = np.concatenate([hist / max(float(hist.sum()), 1.0) for hist in (pr_h, pr_s, pr_v)]) / 3.0
+     # Total variation distance in [0,1]; convert to similarity.
+     tv = 0.5 * float(np.abs(gt_vec - pr_vec).sum())
+     return max(0.0, min(1.0, 1.0 - tv))

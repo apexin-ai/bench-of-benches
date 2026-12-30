@@ -1,0 +1,94 @@
+--- before/evaluation_examples/task_class/task_106.py	2026-12-30 08:53:40.210275343 +0000
++++ after/evaluation_examples/task_class/task_106.py	2026-12-30 08:53:40.210308039 +0000
+@@ -124,15 +124,15 @@
+                 "bash",
+                 "-lc",
+                 (
+-                    "set -e\n"
++                    "set -euo pipefail\n"
+                     "SLICER_BIN=/opt/Slicer/Slicer\n"
+                     "if [ ! -x \"$SLICER_BIN\" ]; then\n"
+                     "SLICER_BIN=\"$(PATH=\"/home/user/.local/bin:$PATH\" command -v Slicer || "
+                     "command -v 3D-Slicer || command -v slicer || true)\"\n"
+                     "fi\n"
+                     "if [ -z \"$SLICER_BIN\" ]; then\n"
+-                    "SLICER_BIN=\"$(find /opt /usr/local /home/user -maxdepth 6 -type f "
+-                    "\\( -name Slicer -o -name 3D-Slicer -o -name slicer \\) -perm /111 2>/dev/null | head -n 1)\"\n"
++                    "SLICER_BIN=\"$( (find /opt /usr/local /home/user -maxdepth 6 -type f "
++                    "\\( -name Slicer -o -name 3D-Slicer -o -name slicer \\) -perm /111 2>/dev/null | head -n 1) || true )\"\n"
+                     "fi\n"
+                     "if [ -z \"$SLICER_BIN\" ] || [ ! -x \"$SLICER_BIN\" ]; then\n"
+                     "INSTALL_BASE=/home/user/.local/opt\n"
+@@ -188,15 +188,16 @@
+                     "if kill -0 \"$LAUNCHED_PID\" 2>/dev/null; then\n"
+                     "RUNNING_PID=\"$LAUNCHED_PID\"\n"
+                     "else\n"
+-                    "RUNNING_PID=\"$(ps -eo pid=,args= | grep -E 'SlicerApp|/opt/Slicer|3D Slicer' "
+-                    "| grep -v grep | grep -v 'bash -lc' | awk 'NR==1 {print $1}')\"\n"
++                    "RUNNING_PID=\"$( (ps -eo pid=,args= | grep -E 'SlicerApp|/opt/Slicer|3D Slicer' "
++                    "| grep -v grep | grep -v 'bash -lc' | awk 'NR==1 {print $1}') || true )\"\n"
+                     "fi\n"
+                     "if [ -z \"$RUNNING_PID\" ] && [ \"$WINDOW_DETECTED\" != 1 ]; then\n"
+                     "exit 87\n"
+                     "fi\n"
+                 ),
+             ],
+-            quiet=True,
++            quiet=False,
++            check=True,
+             timeout=180,
+         )
+ 
+@@ -911,9 +912,16 @@
+     )
+     if not windows:
+         return 0.4 if expected_count == 1 and "single" in normalized else 0.0
+-    if any(re.search(rf"(?<!\d){re.escape(expected_text)}(?!\d)", window) for window in windows):
++    unit_guard = (
++        r"(?!\s*(?:ml|millilit(?:er|re)s?|cc|cm(?:\^?3|\u00b3)?|mm(?:\^?3|\u00b3)?|"
++        r"millimet(?:er|re)s?|centimet(?:er|re)s?|voxels?)\b)"
++    )
++    if any(
++        re.search(rf"(?<![\d.]){re.escape(expected_text)}(?![\d.]){unit_guard}", window)
++        for window in windows
++    ):
+         return 1.0
+-    if any(re.search(r"(?<!\d)[2-9](?!\d)", window) for window in windows):
++    if any(re.search(rf"(?<![\d.])[2-9](?![\d.]){unit_guard}", window) for window in windows):
+         return 0.0
+     return 0.4
+ 
+@@ -961,7 +969,11 @@
+                     and re.fullmatch(_MEASUREMENT_PREFIX, segment)
+                 ):
+                     segment += " " + lines[index + 1]
+-                values.append(_parse_reported_measurement(segment, unit))
++                parsed = _parse_reported_measurement(segment, unit)
++                if parsed is not None:
++                    values.append(parsed)
++                elif _EXPLICIT_VALUE_START_RE.match(segment):
++                    values.append(None)
+     return values
+ 
+ 
+@@ -975,13 +987,19 @@
+ _MEASUREMENT_NUMBER = (
+     r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?"
+ )
++_EXPLICIT_VALUE_START_RE = re.compile(
++    _MEASUREMENT_PREFIX
++    + rf"(?:(?:about\s+|approximately\s+|approx\.?\s+|~\s*)?{_MEASUREMENT_NUMBER}"
++    + r"|(?:not\s+measured|unmeasured|n/?a|unknown)\b)"
++)
+ 
+ 
+ def _parse_reported_measurement(segment: str, expected_unit: str) -> float | None:
+     match = re.fullmatch(
+         _MEASUREMENT_PREFIX
+         + rf"(?:about\s+|approximately\s+|approx\.?\s+|~\s*)?(?P<number>{_MEASUREMENT_NUMBER})"
+-        + rf"[\s|]*(?P<value_unit>{_MEASUREMENT_UNIT})?[\s.;|]*",
++        + rf"[\s|]*(?P<value_unit>{_MEASUREMENT_UNIT})?"
++        + r"(?:\s*[\(\[]\s*[^\)\]]*[\)\]])*(?:\s*\|.*)?[\s.;|]*",
+         segment,
+     )
+     if match is None:

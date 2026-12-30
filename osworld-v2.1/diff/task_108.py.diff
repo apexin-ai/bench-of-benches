@@ -1,0 +1,205 @@
+--- before/evaluation_examples/task_class/task_108.py	2026-12-30 08:53:40.212891755 +0000
++++ after/evaluation_examples/task_class/task_108.py	2026-12-30 08:53:40.212938014 +0000
+@@ -989,6 +989,32 @@
+     return None
+ 
+ 
++def _symbol_mirror(instance: str) -> str | None:
++    depth = 0
++    in_string = False
++    escaped = False
++    for idx, char in enumerate(instance):
++        if in_string:
++            if escaped:
++                escaped = False
++            elif char == "\\":
++                escaped = True
++            elif char == '"':
++                in_string = False
++        else:
++            if char == '"':
++                in_string = True
++            elif char == "(":
++                depth += 1
++                if depth == 2:
++                    match = re.match(r"\(mirror\s+([xy])\)", instance[idx:])
++                    if match:
++                        return match.group(1)
++            elif char == ")":
++                depth -= 1
++    return None
++
++
+ def _symbol_pin_points(text: str, ref: str) -> dict[str, tuple[float, float]]:
+     instance = _find_symbol_by_reference(text, ref)
+     if not instance:
+@@ -1001,6 +1027,7 @@
+     if not library_symbol:
+         return {}
+     instance_x, instance_y, instance_rotation = instance_at
++    mirror = _symbol_mirror(instance)
+     radians = math.radians(-instance_rotation)
+     cos_r = math.cos(radians)
+     sin_r = math.sin(radians)
+@@ -1012,9 +1039,15 @@
+             continue
+         local_x, local_y, _ = pin_at
+         local_y = -local_y
++        rot_x = local_x * cos_r - local_y * sin_r
++        rot_y = local_x * sin_r + local_y * cos_r
++        if mirror == "x":
++            rot_y = -rot_y
++        elif mirror == "y":
++            rot_x = -rot_x
+         points[number_match.group(1)] = (
+-            instance_x + local_x * cos_r - local_y * sin_r,
+-            instance_y + local_x * sin_r + local_y * cos_r,
++            instance_x + rot_x,
++            instance_y + rot_y,
+         )
+     return points
+ 
+@@ -1166,24 +1199,40 @@
+     }
+     refs.update(MANIFEST["target_refs"])
+     connectivity = _SchematicConnectivity(text, refs)
+-    result = {}
+-    for component in MANIFEST["components"]:
++
++    def _evaluate_pin_map(ref: str, pin_map: dict[str, str]) -> dict[str, dict]:
+         checks = {}
+-        for pin, net in component["pads"].items():
+-            endpoint = (component["ref"], pin)
++        for pin, net in pin_map.items():
++            endpoint = (ref, pin)
+             if not net:
+                 passed = connectivity.explicitly_no_connect(endpoint)
+             elif net in ANONYMOUS_SCHEMATIC_ENDPOINTS:
+-                peers = [
+-                    peer
+-                    for peer in ANONYMOUS_SCHEMATIC_ENDPOINTS[net]
+-                    if peer != endpoint
+-                ]
++                peers = []
++                for peer_ref, peer_pin in ANONYMOUS_SCHEMATIC_ENDPOINTS[net]:
++                    if peer_ref == ref:
++                        continue
++                    if peer_ref in SYMMETRIC_NONPOLAR_REFS:
++                        peers.extend([(peer_ref, "1"), (peer_ref, "2")])
++                    else:
++                        peers.append((peer_ref, peer_pin))
+                 passed = any(connectivity.connected(endpoint, peer) for peer in peers)
+             else:
+                 passed = connectivity.connected_to_label(endpoint, net)
+             checks[pin] = {"expected_net": net, "pass": passed}
+-        result[component["ref"]] = checks
++        return checks
++
++    result = {}
++    for component in MANIFEST["components"]:
++        ref = component["ref"]
++        direct = _evaluate_pin_map(ref, component["pads"])
++        if ref in SYMMETRIC_NONPOLAR_REFS and set(component["pads"]) == {"1", "2"}:
++            swapped_map = {"1": component["pads"]["2"], "2": component["pads"]["1"]}
++            swapped = _evaluate_pin_map(ref, swapped_map)
++            if sum(1 for item in swapped.values() if item["pass"]) > sum(
++                1 for item in direct.values() if item["pass"]
++            ):
++                direct = swapped
++        result[ref] = direct
+     return result
+ 
+ 
+@@ -1256,19 +1305,29 @@
+     observed: dict[str, str],
+     expected: dict[str, str],
+     net_usage: dict[str, dict[str, int]] | None = None,
++    *,
++    symmetric_nonpolar: bool = False,
+ ) -> float:
+     if not expected:
+         return 1.0
+-    matches = 0
+-    for pad, net in expected.items():
+-        if pad not in observed:
+-            continue
+-        observed_net = observed[pad]
+-        if observed_net == net:
+-            matches += 1
+-        elif not net and net_usage and _is_explicit_isolated_no_net(observed_net, net_usage):
+-            matches += 1
+-    return matches / len(expected)
++
++    def _score_mapping(mapping: dict[str, str]) -> float:
++        matches = 0
++        for pad, net in mapping.items():
++            if pad not in observed:
++                continue
++            observed_net = observed[pad]
++            if observed_net == net:
++                matches += 1
++            elif not net and net_usage and _is_explicit_isolated_no_net(observed_net, net_usage):
++                matches += 1
++        return matches / len(mapping)
++
++    direct = _score_mapping(expected)
++    if symmetric_nonpolar and set(expected) == {"1", "2"}:
++        swapped = _score_mapping({"1": expected["2"], "2": expected["1"]})
++        return max(direct, swapped)
++    return direct
+ 
+ 
+ def _rotation_delta_degrees(observed: float, expected: float) -> float:
+@@ -1361,7 +1420,10 @@
+             checks["layer"] = footprint["layer"] == component["layer"]
+             checks["pad_count"] = footprint["pad_count"] == component["pad_count"]
+             checks["pad_nets"] = _pad_net_fraction(
+-                footprint["pads"], component["pads"], net_usage
++                footprint["pads"],
++                component["pads"],
++                net_usage,
++                symmetric_nonpolar=_is_symmetric_nonpolar_two_pad(footprint, component),
+             )
+             if checks["placement_gate"]:
+                 score_items = [
+@@ -1915,10 +1977,29 @@
+         return shorted
+ 
+ 
+-def _target_endpoints_by_net() -> dict[str, list[tuple[str, str]]]:
++def _resolved_component_pads(component: dict, footprint: dict | None) -> dict[str, str]:
++    expected = component["pads"]
++    if (
++        footprint is not None
++        and _is_symmetric_nonpolar_two_pad(footprint, component)
++        and set(expected) == {"1", "2"}
++    ):
++        observed = footprint.get("pads", {})
++        swapped = {"1": expected["2"], "2": expected["1"]}
++        direct_hits = sum(1 for p, n in expected.items() if observed.get(p) == n)
++        swapped_hits = sum(1 for p, n in swapped.items() if observed.get(p) == n)
++        if swapped_hits > direct_hits:
++            return swapped
++    return expected
++
++
++def _target_endpoints_by_net(
++    footprints: dict[str, dict] | None = None,
++) -> dict[str, list[tuple[str, str]]]:
+     endpoints: dict[str, list[tuple[str, str]]] = {}
+     for component in MANIFEST["components"]:
+-        for pad, net in component["pads"].items():
++        fp = footprints.get(component["ref"]) if footprints else None
++        for pad, net in _resolved_component_pads(component, fp).items():
+             if net:
+                 endpoints.setdefault(net, []).append((component["ref"], pad))
+     return endpoints
+@@ -1931,7 +2012,7 @@
+     if not target_present:
+         return 0.0, {"target_footprints_present": False}
+     connectivity = _BoardConnectivity(pcb_text, footprints)
+-    target_endpoints = _target_endpoints_by_net()
++    target_endpoints = _target_endpoints_by_net(footprints)
+     target_endpoint_set = {
+         endpoint for endpoints in target_endpoints.values() for endpoint in endpoints
+     }

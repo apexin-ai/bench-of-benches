@@ -1,0 +1,50 @@
+--- before/evaluation_examples/task_class/task_054.py	2026-12-30 08:53:40.168383111 +0000
++++ after/evaluation_examples/task_class/task_054.py	2026-12-30 08:53:40.168410241 +0000
+@@ -209,7 +209,12 @@
+         return max(0.0, min(1.0, quality_score))
+ 
+     def _ensure_helper_photos(self, env: "DesktopEnv") -> dict[str, str] | None:
+-        target_dir = Path(tempfile.gettempdir()) / "task054_eval_assets"
++        cache_root = getattr(env, "cache_dir", None)
++        target_dir = (
++            Path(cache_root) / "task054_eval_assets"
++            if cache_root
++            else Path(tempfile.mkdtemp(prefix="task054_eval_assets_"))
++        )
+         target_dir.mkdir(parents=True, exist_ok=True)
+ 
+         helper_files = {
+@@ -250,26 +255,18 @@
+             return False
+ 
+     def _download_helper_zip(self, env: "DesktopEnv") -> str | None:
+-        vm_helper_zip_path = "/tmp/task054_evaluation_photos.zip"
++        from desktop_env.evaluators.getters import get_cloud_file
++
+         try:
+-            env.setup_controller.download([
++            local_path = get_cloud_file(
++                env,
+                 {
+-                    "url": self.helper_zip_url,
+-                    "path": vm_helper_zip_path,
++                    "path": self.helper_zip_url,
++                    "dest": "task054_evaluation_photos.zip",
+                 },
+-            ])
++            )
+         except Exception:
+             return None
+-
+-        from desktop_env.evaluators.getters import get_vm_file
+-
+-        local_path = get_vm_file(
+-            env,
+-            {
+-                "path": vm_helper_zip_path,
+-                "dest": "task054_evaluation_photos.zip",
+-            },
+-        )
+         if not isinstance(local_path, str):
+             return None
+         if not os.path.exists(local_path) or os.path.getsize(local_path) == 0:

@@ -1,0 +1,168 @@
+--- before/evaluation_examples/task_class/task_084.py	2026-12-30 08:53:40.192518324 +0000
++++ after/evaluation_examples/task_class/task_084.py	2026-12-30 08:53:40.192553098 +0000
+@@ -167,6 +167,28 @@
+         # strict: 0.0 once duration drift exceeds 0.5 sec
+         return max(0.0, 1.0 - diff / 0.5)
+ 
++    def _report_duration_similarity(self, reported, expected):
++        # REAPER's HTML reports seconds to three decimal places. This rounding
++        # applies only to the report; the audio comparison keeps full precision.
++        if expected is None:
++            return 0.0
++        return self._duration_similarity(reported, round(expected, 3))
++
++    def _local_audio_duration(self, path: str | None) -> float | None:
++        if not path or not os.path.isfile(path):
++            return None
++        try:
++            import soundfile as sf
++            return float(sf.info(path).duration)
++        except Exception:
++            try:
++                import wave
++                with wave.open(path, "rb") as wf:
++                    sr = wf.getframerate()
++                    return float(wf.getnframes()) / float(sr) if sr > 0 else None
++            except Exception:
++                return None
++
+     def _sanitize_jsfx(self, text: str) -> str:
+         text = text.lower()
+         text = re.sub(r"//.*", "", text)
+@@ -584,7 +606,22 @@
+         ]
+         center = re.escape(slider_vars.get("center", "__missing_center__"))
+         width = re.escape(slider_vars.get("width", "__missing_width__"))
+-        half_width = rf"(?:{width}\*0?\.5|{width}/2(?:\.0)?)"
++        lit_200 = r"200(?:\.0+)?"
++        lit_150 = r"150(?:\.0+)?"
++        lit_6000 = r"6000(?:\.0+)?"
++        lit_045 = r"0?\.450*"
++        half_width_expr = rf"(?:{width}\*0?\.50*|0?\.50*\*{width}|{width}/2(?:\.0+)?)"
++        half_width_vars = {
++            assignment["lhs"]
++            for assignment in slider_must_assignments
++            if assignment["op"] == "="
++            and re.fullmatch(
++                half_width_expr,
++                re.sub(r"\s+", "", assignment["rhs"]),
++            )
++        }
++        half_width_parts = [half_width_expr, *(re.escape(v) for v in sorted(half_width_vars))]
++        half_width = "(?:" + "|".join(half_width_parts) + ")"
+         low_edge = next((
+             assignment for assignment in slider_must_assignments
+             if assignment["op"] == "="
+@@ -603,8 +640,8 @@
+         ), None)
+         low_variable = re.escape(low_edge["lhs"]) if low_edge else "__missing_low__"
+         high_variable = re.escape(high_edge["lhs"]) if high_edge else "__missing_high__"
+-        rate_limit = r"(?:0?\.45\*srate|srate\*0?\.45)"
+-        limit_expression = rf"min\((?:6000,{rate_limit}|{rate_limit},6000)\)"
++        rate_limit = rf"(?:{lit_045}\*srate|srate\*{lit_045})"
++        limit_expression = rf"min\((?:{lit_6000},{rate_limit}|{rate_limit},{lit_6000})\)"
+         limit_variables = {
+             assignment["lhs"]
+             for assignment in slider_must_assignments
+@@ -620,25 +657,29 @@
+         ]
+         escaped_limits = "(?:" + "|".join(limit_references) + ")"
+         low_clamped = bool(re.search(
+-            rf"(?:{low_variable}<200\?{low_variable}=200|"
+-            rf"{low_variable}=max\((?:200,{low_variable}|{low_variable},200|"
+-            rf"200,{center}-{half_width}|{center}-{half_width},200)\))",
++            rf"(?:{low_variable}<=?{lit_200}\?{low_variable}={lit_200}|"
++            rf"{low_variable}=[^;]*max\((?:{lit_200},(?:{low_variable}|{center}-{half_width})|"
++            rf"(?:{low_variable}|{center}-{half_width}),{lit_200})\))",
+             slider_compact,
+         ))
++        high_value_expr = (
++            rf"(?:{high_variable}|{center}\+{half_width}|"
++            rf"max\((?:{high_variable}|{center}\+{half_width}),{low_variable}\+{lit_150}\)|"
++            rf"max\({low_variable}\+{lit_150},(?:{high_variable}|{center}\+{half_width})\))"
++        )
+         high_capped = bool(re.search(
+-            rf"(?:{high_variable}>{escaped_limits}\?{high_variable}={escaped_limits}|"
+-            rf"{high_variable}=min\((?:{escaped_limits},{high_variable}|"
+-            rf"{high_variable},{escaped_limits}|{escaped_limits},{center}\+{half_width}|"
+-            rf"{center}\+{half_width},{escaped_limits})\))",
++            rf"(?:{high_variable}>=?{escaped_limits}\?{high_variable}={escaped_limits}|"
++            rf"{high_variable}=[^;]*min\((?:{escaped_limits},{high_value_expr}|"
++            rf"{high_value_expr},{escaped_limits})\))",
+             slider_compact,
+         ))
+         minimum_bandwidth = bool(re.search(
+-            rf"(?:{high_variable}<{low_variable}\+150\?{high_variable}={low_variable}\+150|"
+-            rf"{high_variable}=max\((?:{high_variable},{low_variable}\+150|"
+-            rf"{low_variable}\+150,{high_variable})\)|"
+-            rf"{low_variable}>{high_variable}-150\?{low_variable}={high_variable}-150|"
+-            rf"{low_variable}=min\((?:{low_variable},{high_variable}-150|"
+-            rf"{high_variable}-150,{low_variable})\))",
++            rf"(?:{high_variable}<=?{low_variable}\+{lit_150}\?{high_variable}={low_variable}\+{lit_150}|"
++            rf"{high_variable}=[^;]*max\((?:(?:{high_variable}|{center}\+{half_width}|min\([^;]*\)),{low_variable}\+{lit_150}|"
++            rf"{low_variable}\+{lit_150},(?:{high_variable}|{center}\+{half_width}|min\([^;]*\)))\)|"
++            rf"{low_variable}>=?{high_variable}-{lit_150}\?{low_variable}={high_variable}-{lit_150}|"
++            rf"{low_variable}=[^;]*min\((?:{low_variable},{high_variable}-{lit_150}|"
++            rf"{high_variable}-{lit_150},{low_variable})\))",
+             slider_compact,
+         ))
+ 
+@@ -661,8 +702,8 @@
+             and terminal_band_assignment_safe(
+                 low_edge["lhs"],
+                 rf"{center}-{half_width}",
+-                rf"max\([^)]*200[^)]*{center}-{half_width}|"
+-                rf"max\([^)]*{center}-{half_width}[^)]*200",
++                rf"max\([^;]*{lit_200}[^;]*{center}-{half_width}|"
++                rf"max\([^;]*{center}-{half_width}[^;]*{lit_200}",
+             )
+             and terminal_band_assignment_safe(
+                 high_edge["lhs"],
+@@ -721,8 +762,7 @@
+             and sum(len(coefficients) for coefficients in normalization_groups) >= 10
+         )
+         rbj_ok = bool(
+-            band_ok
+-            and len(re.findall(r"cos\(", slider_compact)) >= 2
++            len(re.findall(r"cos\(", slider_compact)) >= 2
+             and len(re.findall(r"sin\(", slider_compact)) >= 2
+             and normalization_ok
+             and len(re.findall(r"=[^;]*(?:1\+|1-)[^;]*cos", slider_compact)) >= 4
+@@ -898,17 +938,18 @@
+             escaped_phase = re.escape(phase)
+             if re.search(rf"(?:{escaped_phase}%|%{escaped_phase})", sample_compact):
+                 continue
++            period_pat = r"(?:[a-z_]\w*|\(?(?:2(?:\.0+)?\*\$pi|\$pi\*2(?:\.0+)?|6\.28318\d*)\)?)"
+             ternary_wrap = re.search(
+-                rf"{escaped_phase}>?=([a-z_]\w*)\?{escaped_phase}-=\1;",
++                rf"{escaped_phase}>?=({period_pat})\?(?:{escaped_phase}-=\1|{escaped_phase}={escaped_phase}-\1);?",
+                 sample_compact,
+             )
+             while_wrap = re.search(
+-                rf"while\({escaped_phase}>?=([a-z_]\w*)\)\([^)]*{escaped_phase}-=\1;?[^)]*\)",
++                rf"while\({escaped_phase}>?=({period_pat})\)\([^)]*(?:{escaped_phase}-=\1|{escaped_phase}={escaped_phase}-\1);?[^)]*\)",
+                 sample_compact,
+             )
+             floor_wrap = re.search(
+-                rf"(?:{escaped_phase}-=floor\({escaped_phase}/([a-z_]\w*)\)\*\1|"
+-                rf"{escaped_phase}={escaped_phase}-floor\({escaped_phase}/([a-z_]\w*)\)\*\2);",
++                rf"(?:{escaped_phase}-=floor\({escaped_phase}/({period_pat})\)\*\1|"
++                rf"{escaped_phase}={escaped_phase}-floor\({escaped_phase}/({period_pat})\)\*\2);", 
+                 sample_compact,
+             )
+             wraps_phase = bool(ternary_wrap or while_wrap or floor_wrap)
+@@ -1148,9 +1189,12 @@
+ 
+         report_duration = self._parse_report_duration(result_text)
+         result_duration = self._audio_duration(self._get_audio_info(env, self.RESULT_AUDIO))
+-        bed_duration = self._audio_duration(self._get_audio_info(env, self.MUSIC_BED))
++        bed_local = self._fetch_cloud_file(env, self.SOURCE_MUSIC_BED_URL, "task084_music_bed.wav")
++        bed_duration = self._local_audio_duration(bed_local)
++        if bed_duration is None:
++            bed_duration = self._audio_duration(self._get_audio_info(env, self.MUSIC_BED))
+         expected_duration = bed_duration if bed_duration is not None else result_duration
+-        duration_score = self._duration_similarity(report_duration, expected_duration)
++        duration_score = self._report_duration_similarity(report_duration, expected_duration)
+         score += 0.05 * duration_score
+ 
+         final = max(0.0, min(self.REPORT_WEIGHT, score))

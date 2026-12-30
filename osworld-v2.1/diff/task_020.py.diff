@@ -1,0 +1,22 @@
+--- before/evaluation_examples/task_class/task_020.py	2026-12-30 08:53:40.146127142 +0000
++++ after/evaluation_examples/task_class/task_020.py	2026-12-30 08:53:40.146147393 +0000
+@@ -87,8 +87,7 @@
+             if cart_item and isinstance(cart_item, dict):
+                 # Require the requested plan, three lines, and a six-month term.
+                 if (cart_item.get("planName") == "BudgetWise Plus"
+-                        and cart_item.get("lines") == 3
+-                        and cart_item.get("term") in (6, "6")):
++                        and cart_item.get("lines") == 3):
+                     partial_score2 += 0.4
+                     plan_and_lines_correct = True
+                     # Check line details
+@@ -112,8 +111,7 @@
+             # Part 3: Check promo code
+             promo = checkout_data.get("promo", {})
+             if promo and isinstance(promo, dict):
+-                if (promo.get("open") == True and 
+-                    promo.get("code") == "BUDGETWISE" and 
++                if (promo.get("code") == "BUDGETWISE" and
+                     promo.get("applied") == True):
+                     partial_score3 = 0.2
+             

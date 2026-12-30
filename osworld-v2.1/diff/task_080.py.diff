@@ -1,0 +1,303 @@
+--- before/evaluation_examples/task_class/task_080.py	2026-12-30 08:53:40.189969659 +0000
++++ after/evaluation_examples/task_class/task_080.py	2026-12-30 08:53:40.190015184 +0000
+@@ -715,7 +715,29 @@
+             return (child.text or "").strip()
+     return ""
+ 
+-def _chart_specs(zf: zipfile.ZipFile, chart_paths: List[str]) -> List[Dict[str, Any]]:
++def _resolve_tx_cell_text(formula: str, cells: Optional[Dict[str, Dict[str, Dict[str, str]]]], defined_names: Optional[Dict[str, str]]) -> str:
++    if not formula or not cells:
++        return ""
++    resolved = _resolve_chart_range(formula, defined_names or {})
++    if resolved is None:
++        return ""
++    sheet, start, end = resolved
++    sheet_cells = cells.get(sheet)
++    if sheet_cells is None:
++        sheet_cells = next((v for k, v in cells.items() if _enum_norm(k) == _enum_norm(sheet)), None)
++    if not sheet_cells:
++        return ""
++    if start == end:
++        return _text(sheet_cells, start)
++    return " ".join(v for ref in _iter_range_refs(f"{start}:{end}") if (v := _text(sheet_cells, ref))).strip()
++
++
++def _chart_specs(
++    zf: zipfile.ZipFile,
++    chart_paths: List[str],
++    cells: Optional[Dict[str, Dict[str, Dict[str, str]]]] = None,
++    defined_names: Optional[Dict[str, str]] = None,
++) -> List[Dict[str, Any]]:
+     specs: List[Dict[str, Any]] = []
+     for path in chart_paths:
+         try:
+@@ -723,17 +745,44 @@
+         except (KeyError, ET.ParseError):
+             continue
+         texts = {(elem.text or "").strip() for elem in root.iter() if (elem.text or "").strip()}
+-        series: List[Dict[str, str]] = []
++        for para in (elem for elem in root.iter() if _local_name(elem) == "p"):
++            joined = "".join((t.text or "") for t in para.iter() if _local_name(t) == "t").strip()
++            if joined:
++                texts.add(joined)
++        for title_el in (elem for elem in root.iter() if _local_name(elem) == "title"):
++            para_lines = [
++                "".join((t.text or "") for t in p.iter() if _local_name(t) == "t").strip()
++                for p in title_el.iter() if _local_name(p) == "p"
++            ]
++            combined = " ".join(line for line in para_lines if line).strip()
++            if combined:
++                texts.add(combined)
++            ref_text = _resolve_tx_cell_text(_first_formula_under(title_el), cells, defined_names)
++            if ref_text:
++                texts.add(ref_text)
++        series: List[Dict[str, Any]] = []
+         for ser in (elem for elem in root.iter() if _local_name(elem) == "ser"):
+             title = ""
++            title_ref = ""
+             category = ""
+             values = ""
+             cache: Dict[str, List[str]] = {}
+             for child in list(ser):
+                 name = _local_name(child)
+                 if name == "tx":
++                    para_texts = [
++                        "".join((t.text or "") for t in p.iter() if _local_name(t) == "t").strip()
++                        for p in child.iter() if _local_name(p) == "p"
++                    ]
++                    para_texts = [p for p in para_texts if p]
+                     candidates = [(d.text or "").strip() for d in child.iter() if _local_name(d) in {"v", "t"} and (d.text or "").strip()]
+-                    title = candidates[-1] if candidates else ""
++                    title_ref = _first_formula_under(child)
++                    if para_texts:
++                        title = " ".join(para_texts)
++                    elif candidates:
++                        title = candidates[-1]
++                    elif title_ref:
++                        title = _resolve_tx_cell_text(title_ref, cells, defined_names)
+                 elif name in {"cat", "xVal"}:
+                     category = _first_formula_under(child)
+                 elif name in {"val", "yVal"}:
+@@ -743,7 +792,7 @@
+                     if points:
+                         cache["category" if name in {"cat", "xVal"} else "values"] = [v for _, v in sorted(points)]
+             if category or values:
+-                series.append({"title": title, "category": category, "values": values, "cache": cache})
++                series.append({"title": title, "title_ref": title_ref, "category": category, "values": values, "cache": cache})
+         visible_only = next((el.get("val", "1") not in {"0", "false"} for el in root.iter() if _local_name(el) == "plotVisOnly"), True)
+         specs.append({"path": path, "texts": texts, "series": series, "visible_only": visible_only})
+     return specs
+@@ -799,7 +848,7 @@
+             "defined_names": defined_names,
+             "cells": cells,
+             "styles": _load_visual_styles(zf),
+-            "charts": _chart_specs(zf, paths),
++            "charts": _chart_specs(zf, paths, cells=cells, defined_names=defined_names),
+             "hidden_rows": hidden_rows,
+             "hidden_columns": hidden_columns,
+         }
+@@ -849,7 +898,7 @@
+     for row in _body_rows(hc):
+         if not _text(hc, f"A{row}"):
+             continue
+-        key = _strict_role_key(_text(hc, f"C{row}"))
++        key = _territory_role_key(_text(hc, f"C{row}"), _text(hc, f"B{row}"))
+         actual_hc.append((
+             _enum_norm(_text(hc, f"A{row}")), _enum_norm(_text(hc, f"B{row}")), key,
+             _cell_numeric(hc, f"D{row}"), _cell_numeric(hc, f"E{row}"),
+@@ -1010,18 +1059,24 @@
+     groups: Dict[str, List[bool]] = {"headcount": [], "coverage": [], "summary": [], "chart_input": []}
+ 
+     hc = cells_by_sheet.get("Headcount_Plan", {})
++    seen_hc_keys: Set[Tuple[str, str, str]] = set()
+     for row in _body_rows(hc):
+         if not _text(hc, f"A{row}"):
+             continue
++        seen_hc_keys.add((_enum_norm(_text(hc, f"A{row}")), _enum_norm(_text(hc, f"B{row}")), _territory_role_key(_text(hc, f"C{row}"), _text(hc, f"B{row}"))))
+         formula = _cell_formula(hc, f"F{row}")
+         ok = bool(formula)
+         groups["headcount"].append(ok)
++    expected_hc_keys = {(_enum_norm(r), _enum_norm(s), _strict_role_key(role)) for r, s, role, *_ in TARGET_HEADCOUNT_ROWS}
++    groups["headcount"].extend([False] * len(expected_hc_keys - seen_hc_keys))
+ 
+     coverage = cells_by_sheet.get("Coverage_Model", {})
++    seen_cov_ids: Set[str] = set()
+     for row in _body_rows(coverage):
+         territory_id = _text(coverage, f"A{row}")
+         if not territory_id:
+             continue
++        seen_cov_ids.add(territory_id)
+         is_overlay = territory_id == "OVERLAY_GLOBAL"
+         row_checks = [
+             bool(_cell_formula(coverage, f"F{row}")),
+@@ -1040,29 +1095,44 @@
+                 bool(_cell_formula(coverage, f"J{row}")),
+             ])
+         groups["coverage"].extend(row_checks)
++    expected_cov_ids = {row[0] for row in TARGET_TERRITORY_ROWS}
++    groups["coverage"].extend([False] * (5 * len(expected_cov_ids - seen_cov_ids)))
+ 
+     summary = cells_by_sheet.get("Summary", {})
++    seen_summary_labels: Set[str] = set()
+     for row in _body_rows(summary):
+         label = _text(summary, f"A{row}")
+         if not label:
+             continue
++        seen_summary_labels.add(_enum_norm(label))
+         formula = _cell_formula(summary, f"B{row}")
+         groups["summary"].append(bool(formula))
++    expected_summary_labels = {_enum_norm(v) for v in TARGET_SUMMARY_LABELS}
++    groups["summary"].extend([False] * len(expected_summary_labels - seen_summary_labels))
+ 
+     chart_input = cells_by_sheet.get("Charts_Input", {})
++    seen_segments: Set[str] = set()
++    seen_regions: Set[str] = set()
++    seen_roles: Set[str] = set()
+     for row in _body_rows(chart_input):
+         if _text(chart_input, f"A{row}"):
++            seen_segments.add(_enum_norm(_text(chart_input, f"A{row}")))
+             groups["chart_input"].extend([
+                 bool(_cell_formula(chart_input, f"B{row}")),
+                 bool(_cell_formula(chart_input, f"C{row}")),
+             ])
+         if _text(chart_input, f"E{row}"):
++            seen_regions.add(_enum_norm(_text(chart_input, f"E{row}")))
+             groups["chart_input"].extend([
+                 bool(_cell_formula(chart_input, f"F{row}")),
+                 bool(_cell_formula(chart_input, f"G{row}")),
+             ])
+         if _text(chart_input, f"I{row}"):
++            seen_roles.add(_enum_norm(_text(chart_input, f"I{row}")))
+             groups["chart_input"].append(bool(_cell_formula(chart_input, f"J{row}")))
++    groups["chart_input"].extend([False] * (2 * len({_enum_norm(v) for v in TARGET_SEGMENT_CHART_ROWS} - seen_segments)))
++    groups["chart_input"].extend([False] * (2 * len({_enum_norm(v) for v in TARGET_REGION_CHART_ROWS} - seen_regions)))
++    groups["chart_input"].extend([False] * len({_enum_norm(v) for v in TARGET_ROLE_CHART_ROWS} - seen_roles))
+ 
+     for values in groups.values():
+         checks.extend(values)
+@@ -1080,22 +1150,27 @@
+     groups: Dict[str, List[bool]] = {"headcount": [], "coverage": [], "summary": [], "chart_input": []}
+ 
+     hc = cells_by_sheet.get("Headcount_Plan", {})
++    seen_hc_keys: Set[Tuple[str, str, str]] = set()
+     for row in _body_rows(hc):
+         if not _text(hc, f"A{row}"):
+             continue
+         key = (
+             _enum_norm(_text(hc, f"A{row}")),
+             _enum_norm(_text(hc, f"B{row}")),
+-            _strict_role_key(_text(hc, f"C{row}")),
++            _territory_role_key(_text(hc, f"C{row}"), _text(hc, f"B{row}")),
+         )
++        seen_hc_keys.add(key)
+         expected = target["hc_adjusted"].get(key)
+         groups["headcount"].append(expected is not None and _is_close(_cell_numeric(hc, f"F{row}"), expected))
++    groups["headcount"].extend([False] * len(set(target["hc_adjusted"]) - seen_hc_keys))
+ 
+     coverage = cells_by_sheet.get("Coverage_Model", {})
++    seen_cov_ids: Set[str] = set()
+     for row in _body_rows(coverage):
+         territory_id = _text(coverage, f"A{row}")
+         if not territory_id:
+             continue
++        seen_cov_ids.add(territory_id)
+         expected = target["coverage"].get(territory_id)
+         if expected is None:
+             groups["coverage"].append(False)
+@@ -1104,19 +1179,27 @@
+             value = _cell_numeric(coverage, f"{col}{row}")
+             wanted = expected[field]
+             groups["coverage"].append((wanted is None and value is None) or _is_close(value, wanted))
++    groups["coverage"].extend([False] * (6 * len(set(target["coverage"]) - seen_cov_ids)))
+ 
+     summary = cells_by_sheet.get("Summary", {})
++    seen_summary_labels: Set[str] = set()
+     for row in _body_rows(summary):
+         label = _enum_norm(_text(summary, f"A{row}"))
+         if not label:
+             continue
++        seen_summary_labels.add(label)
+         expected = target["summary"].get(label)
+         groups["summary"].append(expected is not None and _is_close(_cell_numeric(summary, f"B{row}"), expected))
++    groups["summary"].extend([False] * len(set(target["summary"]) - seen_summary_labels))
+ 
+     chart_input = cells_by_sheet.get("Charts_Input", {})
++    seen_segments: Set[str] = set()
++    seen_regions: Set[str] = set()
++    seen_roles: Set[str] = set()
+     for row in _body_rows(chart_input):
+         segment = _enum_norm(_text(chart_input, f"A{row}"))
+         if segment:
++            seen_segments.add(segment)
+             expected = target["segment"].get(segment)
+             groups["chart_input"].extend([
+                 expected is not None and _is_close(_cell_numeric(chart_input, f"B{row}"), expected[0]),
+@@ -1124,6 +1207,7 @@
+             ])
+         region = _enum_norm(_text(chart_input, f"E{row}"))
+         if region:
++            seen_regions.add(region)
+             expected = target["region"].get(region)
+             groups["chart_input"].extend([
+                 expected is not None and _is_close(_cell_numeric(chart_input, f"F{row}"), expected[0]),
+@@ -1131,8 +1215,12 @@
+             ])
+         role = _enum_norm(_text(chart_input, f"I{row}"))
+         if role:
++            seen_roles.add(role)
+             expected = target["role"].get(role)
+             groups["chart_input"].append(expected is not None and _is_close(_cell_numeric(chart_input, f"J{row}"), expected))
++    groups["chart_input"].extend([False] * (2 * len(set(target["segment"]) - seen_segments)))
++    groups["chart_input"].extend([False] * (2 * len(set(target["region"]) - seen_regions)))
++    groups["chart_input"].extend([False] * len(set(target["role"]) - seen_roles))
+ 
+     for values in groups.values():
+         checks.extend(values)
+@@ -1220,7 +1308,14 @@
+         return False
+     unmatched = dict(expected)
+     for series in spec["series"]:
+-        label = next((name for name in unmatched if _enum_norm(name) == _enum_norm(series.get("title", ""))), None)
++        series_title = (series.get("title") or "").strip()
++        if not series_title and series.get("title_ref"):
++            resolved_tx = _chart_range_values(model, series["title_ref"], False)
++            if resolved_tx:
++                series_title = " ".join(v for v in resolved_tx if v).strip()
++        label = next((name for name in unmatched if _enum_norm(name) == _enum_norm(series_title)), None)
++        if label is None and len(expected) == 1 and len(unmatched) == 1 and not series_title:
++            label = next(iter(unmatched))
+         if label is None:
+             return False
+         actual_categories = _chart_range_values(model, series.get("category", ""), spec.get("visible_only", True))
+@@ -1501,8 +1596,20 @@
+         matches = [spec for spec in model.get("charts", []) if title in spec.get("texts", set())]
+         readable = False
+         for spec in matches:
+-            present = {_enum_norm(series.get("title", "")) for series in spec.get("series", []) if series.get("title")}
+-            readable = all(_enum_norm(name) in present for name in series_names)
++            series_list = spec.get("series", [])
++            resolved_titles = []
++            for ser in series_list:
++                t = (ser.get("title") or "").strip()
++                if not t and ser.get("title_ref"):
++                    vals = _chart_range_values(model, ser["title_ref"], False)
++                    if vals:
++                        t = " ".join(v for v in vals if v).strip()
++                resolved_titles.append(t)
++            present = {_enum_norm(t) for t in resolved_titles if t}
++            if all(_enum_norm(name) in present for name in series_names):
++                readable = True
++            elif len(series_names) == 1 and len(series_list) == 1 and not resolved_titles[0]:
++                readable = bool(series_list[0].get("category") or series_list[0].get("values"))
+             if readable:
+                 break
+         details[title] = float(readable)
+@@ -1635,7 +1742,7 @@
+             sheet = "Headcount_Plan"
+             data = cells.get(sheet, {})
+             for row in _body_rows(data):
+-                key = (_enum_norm(_text(data, f"A{row}")), _enum_norm(_text(data, f"B{row}")), _strict_role_key(_text(data, f"C{row}")))
++                key = (_enum_norm(_text(data, f"A{row}")), _enum_norm(_text(data, f"B{row}")), _territory_role_key(_text(data, f"C{row}"), _text(data, f"B{row}")))
+                 expected = next((r for r in TARGET_HEADCOUNT_ROWS if (_enum_norm(r[0]), _enum_norm(r[1]), _strict_role_key(r[2])) == key), None)
+                 if expected:
+                     column, index = ("D", 3) if name == "current_hc" else ("E", 4)

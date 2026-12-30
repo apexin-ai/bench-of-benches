@@ -1,0 +1,103 @@
+--- before/desktop_env/evaluators/metrics/docs.py	2026-12-30 08:53:40.138310832 +0000
++++ after/desktop_env/evaluators/metrics/docs.py	2026-12-30 08:53:40.138407139 +0000
+@@ -1604,6 +1604,77 @@
+     return re.sub(r'\s+', ' ', value).strip().casefold()
+ 
+ 
++def _young_modulus_values_match(result, expected, unit_hint=""):
++    """Compare finite measurements at 0.1% relative precision, preserving units.
++
++    A bare number inherits only an explicitly declared header/reference unit.
++    Unrecognized units and non-numeric cells retain exact string comparison.
++    """
++    import math
++    import unicodedata
++
++    units = {
++        "": ("scalar", 1.0), "m": ("length", 1.0),
++        "cm": ("length", 0.01), "mm": ("length", 0.001),
++        "pa": ("pressure", 1.0), "kpa": ("pressure", 1e3),
++        "mpa": ("pressure", 1e6), "gpa": ("pressure", 1e9),
++        "kg": ("mass", 1.0), "g": ("mass", 0.001), "n": ("force", 1.0),
++    }
++    pattern = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([A-Za-z]*)"
++
++    def parse(value):
++        text = unicodedata.normalize("NFKC", str(value)).strip().replace("−", "-")
++        text = re.sub(r"\s*[×*]\s*10\s*\^\s*([+-]?\d+)", r"e\1", text)
++        match = re.fullmatch(pattern, text)
++        return (float(match[1]), match[2].lower()) if match else None
++
++    left, right = parse(result), parse(expected)
++    if left is None or right is None:
++        return str(result).strip() == str(expected).strip()
++    hint = unit_hint.lower().strip()
++    left_unit, right_unit = left[1] or right[1] or hint, right[1] or hint
++    if left_unit not in units or right_unit not in units:
++        return str(result).strip() == str(expected).strip()
++    ld, ls = units[left_unit]
++    rd, rs = units[right_unit]
++    a, b = left[0] * ls, right[0] * rs
++    return ld == rd and math.isfinite(a) and math.isfinite(b) and math.isclose(a, b, rel_tol=1e-3, abs_tol=1e-10)
++
++
++def _young_modulus_figure_is_nonblank(document, element):
++    """Verify an embedded fit figure carries real non-uniform visual content or chart XML."""
++    from io import BytesIO
++
++    tag = element.tag
++    if tag == '{http://schemas.openxmlformats.org/drawingml/2006/chart}chart':
++        rid = element.attrib.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
++        if not rid or rid not in document.part.rels:
++            return False
++        blob = getattr(document.part.rels[rid].target_part, 'blob', b'')
++        return bool(blob) and (b'plotArea' in blob or b'val' in blob)
++
++    rid = (
++        element.attrib.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed')
++        or element.attrib.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
++    )
++    if not rid or rid not in document.part.rels:
++        return False
++    blob = getattr(document.part.rels[rid].target_part, 'blob', b'')
++    if not blob:
++        return False
++    try:
++        from PIL import Image
++        with Image.open(BytesIO(blob)) as img:
++            rgb = img.convert('RGB')
++            w, h = rgb.size
++            if w < 16 or h < 16:
++                return False
++            extrema = rgb.getextrema()
++            return any((hi - lo) >= 10 for lo, hi in extrema)
++    except Exception:
++        return False
++
++
+ def _young_modulus_cell_is_scored(row_idx, col_idx, comparison_config):
+     if comparison_config['type'] == 'data_only':
+         return (
+@@ -1672,7 +1743,8 @@
+             ):
+                 return False
+             if in_fit_graph_section and any(
+-                element.tag in figure_tags for element in block.iter()
++                element.tag in figure_tags and _young_modulus_figure_is_nonblank(document, element)
++                for element in block.iter()
+             ):
+                 return True
+ 
+@@ -1756,7 +1828,11 @@
+                     continue
+                 result_value = table_result.cell(row_idx, col_idx).text.strip()
+                 expected_value = table_expected.cell(row_idx, col_idx).text.strip()
+-                if result_value == expected_value:
++                header = table_expected.cell(0, col_idx).text
++                row_label = table_expected.cell(row_idx, 0).text
++                unit_match = re.search(r"\((GPa|MPa|kPa|Pa|mm|cm|m|kg|g|N)\)", header + " " + row_label)
++                unit_hint = unit_match[1] if unit_match else ""
++                if _young_modulus_values_match(result_value, expected_value, unit_hint):
+                     matched_cells += 1
+                 else:
+                     logger.debug(

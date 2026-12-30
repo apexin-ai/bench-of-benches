@@ -1,0 +1,20 @@
+--- before/evaluation_examples/task_class/task_029.py	2026-12-30 08:53:40.153064980 +0000
++++ after/evaluation_examples/task_class/task_029.py	2026-12-30 08:53:40.153086182 +0000
+@@ -40,10 +40,13 @@
+             "-x",
+             "__MACOSX/*"
+         ])
+-        setup_controller.execute([
+-            "bash",
+-            "-c",
+-            "cd /home/user/Desktop/event-booking && python3 -m http.server 8080 > /tmp/http_server.log 2>&1 &",
++        setup_controller.launch([
++            "python3",
++            "-m",
++            "http.server",
++            "8080",
++            "--directory",
++            "/home/user/Desktop/event-booking",
+         ])
+         setup_controller.launch([
+             "google-chrome",

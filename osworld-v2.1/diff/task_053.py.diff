@@ -1,0 +1,46 @@
+--- before/evaluation_examples/task_class/task_053.py	2026-12-30 08:53:40.167185206 +0000
++++ after/evaluation_examples/task_class/task_053.py	2026-12-30 08:53:40.167214486 +0000
+@@ -10,7 +10,7 @@
+ from typing import TYPE_CHECKING, cast
+ 
+ from desktop_env.task_base import BaseTask
+-from desktop_env.evaluators.getters import get_vm_file
++from desktop_env.evaluators.getters import get_cloud_file, get_vm_file
+ from desktop_env.file_source import asset
+ 
+ if TYPE_CHECKING:
+@@ -260,26 +260,22 @@
+             logger.warning("Shotcut export attempt failed: %s", exc)
+ 
+     def _prepare_gt_masks_dir(self, env: "DesktopEnv") -> str | None:
+-        eval_dir = Path(tempfile.gettempdir()) / "task053_eval_assets"
++        cache_root = getattr(env, "cache_dir", None)
++        eval_dir = (
++            Path(cache_root) / "task053_eval_assets"
++            if cache_root
++            else Path(tempfile.mkdtemp(prefix="task053_eval_assets_"))
++        )
+         masks_dir = eval_dir / "ground_truth_masks"
+         masks_dir.mkdir(parents=True, exist_ok=True)
+ 
+-        # Reuse extracted masks if already present.
+         if any(masks_dir.glob("**/*.jpg")):
+             return str(masks_dir)
+ 
+-        vm_zip_path = "/tmp/task053_ground_truth_masks.zip"
+-        env.setup_controller.download([
+-            {
+-                "url": self.gt_masks_url,
+-                "path": vm_zip_path,
+-            },
+-        ])
+-
+-        fetched_zip = get_vm_file(
++        fetched_zip = get_cloud_file(
+             env,
+             {
+-                "path": vm_zip_path,
++                "path": self.gt_masks_url,
+                 "dest": "task053_ground_truth_masks.zip",
+             },
+         )

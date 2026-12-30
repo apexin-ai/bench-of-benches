@@ -1,0 +1,11 @@
+--- before/src/tau2/domains/telecom/user_tools.py	2026-12-30 08:53:39.858218095 +0000
++++ after/src/tau2/domains/telecom/user_tools.py	2026-12-30 08:53:39.858275658 +0000
+@@ -762,7 +762,7 @@
+         if self.device.vpn_connected:
+             return None
+         self.device.vpn_connected = True
+-        self.device.vpn_details = self.default_vpn_details
++        self.device.vpn_details = self.default_vpn_details.model_copy(deep=True)
+         return True
+ 
+     @is_tool(ToolType.WRITE)

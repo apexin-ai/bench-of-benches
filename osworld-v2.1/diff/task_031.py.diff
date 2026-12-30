@@ -1,0 +1,23 @@
+--- before/evaluation_examples/task_class/task_031.py	2026-12-30 08:53:40.155406814 +0000
++++ after/evaluation_examples/task_class/task_031.py	2026-12-30 08:53:40.155426945 +0000
+@@ -48,9 +48,9 @@
+         "team10": 3,
+     }
+     expected_violations: Dict[str, List[str]] = {
+-        "team1": ["a citation has an incomplete paper title"],
++        "team1": [],
+         "team2": ["word count is below limit"],
+-        "team3": ["miss the conclusion section", "a citation has an incomplete author list"],
++        "team3": ["miss the conclusion section"],
+         "team4": ["some citations are not real"],
+         "team5": [],
+         "team6": ["word count is above limit", "some citations are not real"],
+@@ -126,7 +126,7 @@
+         
+ 
+         passes = 0
+-        total = 7  # exclude 3 teams with no violations
++        total = sum(1 for v in self.expected_violations.values() if v)  # exclude 4 teams with no violations
+         for channel, expected in self.expected_violations.items():
+             msgs = new_message_contents.get(channel, [])
+             if len(msgs) == 0 and len(expected) == 0:

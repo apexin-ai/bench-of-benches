@@ -1,0 +1,65 @@
+--- before/evaluation_examples/task_class/task_066.py	2026-12-30 08:53:40.179611535 +0000
++++ after/evaluation_examples/task_class/task_066.py	2026-12-30 08:53:40.179640800 +0000
+@@ -128,7 +128,9 @@
+ 
+     srgb_colors = [
+         c.get("val", "").upper()
+-        for c in sp.iter(_A_SRGB)
++        for tag in (_A_RPR, _A_DEFRPR, _A_ENDPARARPR)
++        for elem in sp.iter(tag)
++        for c in elem.iter(_A_SRGB)
+         if c.get("val")
+     ]
+ 
+@@ -301,6 +303,7 @@
+ _LEGAL_INK_BOTTOM = 890 * 6350  # exclusive pixel boundary at 144 pixels/inch
+ _LABEL_INK = (102235, 96520, 1264285, 318770)  # includes both parentheses
+ _GEOMETRY_TOLERANCE = EMU_PER_INCH / 144  # 0.5 pt / one calibration pixel
++_SIGNATURE_X_TOLERANCE = 5.0 / 72 * EMU_PER_INCH  # 5 pt GUI horizontal drag tolerance
+ _MIN_GAP_PT = 8.0  # half the unchanged legal paragraph's 16 pt type size
+ 
+ 
+@@ -317,9 +320,12 @@
+     if node is None:
+         return None
+     name = _local(node.tag)
+-    if name in {"creationId", "modId", "sldLayoutIdLst"}:
++    if name in {"creationId", "modId", "sldLayoutIdLst", "custClrLst", "extraClrSchemeLst"}:
+         return None
+-    if name == "ext" and list(node) and all(_local(x.tag) in {"ext", "creationId", "modId"} for x in node.iter()):
++    if name == "ext" and (
++        "uri" in node.attrib
++        or (list(node) and all(_local(x.tag) in {"ext", "creationId", "modId"} for x in node.iter()))
++    ):
+         return None
+     attrs = []
+     for key, value in node.attrib.items():
+@@ -332,6 +338,10 @@
+             value = "1" if value in {"true", "1"} else "0"
+             if value == "0":
+                 continue
++        if local in {"showMasterSp", "showMasterPhAnim", "show"}:
++            value = "1" if value in {"true", "1"} else "0"
++            if value == "1":
++                continue
+         if relationships and key.startswith("{" + NS["r"] + "}"):
+             value = relationships.get(value, ("missing_relationship", value))
+         attrs.append((key, value))
+@@ -531,7 +541,7 @@
+         is_label = original["text"] == "(Sign Here)"
+         is_line = original["kind"] == "cxnSp"
+         if is_label or is_line:
+-            if not near(box[0], old_box[0]) or not near(box[2], old_box[2]):
++            if abs(box[0] - old_box[0]) > _SIGNATURE_X_TOLERANCE or not near(box[2], old_box[2]):
+                 return {"score": 0.0, "reason": "signature_horizontal_geometry_changed"}
+             if is_line and not near(box[3], old_box[3]):
+                 return {"score": 0.0, "reason": "signature_line_geometry_changed"}
+@@ -668,7 +678,7 @@
+     def _in_white(s: Dict) -> bool:
+         return (s["x"] >= WHITE_X_MIN and
+                 s["x"] + s["cx"] <= WHITE_X_MAX and
+-                s["y"] <= WHITE_Y_MAX)
++                0 <= s["y"] <= WHITE_Y_MAX)
+ 
+     in_white = {
+         "topic":   _in_white(topic),

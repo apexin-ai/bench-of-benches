@@ -1,0 +1,27 @@
+diff -ruN before/frustrated-heisenberg-nqs/tests/test.sh after/frustrated-heisenberg-nqs/tests/test.sh
+--- before/frustrated-heisenberg-nqs/tests/test.sh	2026-12-30 08:53:39.177500178 +0000
++++ after/frustrated-heisenberg-nqs/tests/test.sh	2026-12-30 08:53:39.177530594 +0000
+@@ -22,21 +22,8 @@
+     EXIT_CODE=1
+   fi
+ else
+-  # Defensive fallback for legacy harnesses that execute tests in the agent
+-  # image (hidden verification packet absent there): artifact smoke check only.
+-  python3 - <<'PY'
+-import sys, zipfile
+-path = "/root/results/rbm_weights.npz"
+-try:
+-    with zipfile.ZipFile(path) as z:
+-        names = set(n.rstrip(".npy") for n in z.namelist())
+-    assert {"a", "b", "W"} <= names, f"missing arrays in {path}: {names}"
+-except Exception as exc:
+-    print(f"smoke check failed: {exc}")
+-    sys.exit(1)
+-print("legacy smoke check passed")
+-PY
+-  EXIT_CODE=$?
++  echo "Verifier error: missing /tests/expected.json or pytest (fail-closed)" >&2
++  EXIT_CODE=1
+ fi
+ 
+ if [ $EXIT_CODE -eq 0 ]; then

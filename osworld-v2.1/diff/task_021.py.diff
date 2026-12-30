@@ -1,0 +1,47 @@
+--- before/evaluation_examples/task_class/task_021.py	2026-12-30 08:53:40.147253032 +0000
++++ after/evaluation_examples/task_class/task_021.py	2026-12-30 08:53:40.147275795 +0000
+@@ -151,9 +151,9 @@
+             
+             # handle address1 and address2 together
+             combined_address_submitted = (
+-                submitted_form.get("address1", "").lower().strip()
++                str(submitted_form.get("address1") or "").lower().strip()
+                 + " "
+-                + submitted_form.get("address2", "").lower().strip()
++                + str(submitted_form.get("address2") or "").lower().strip()
+             ).strip()
+ 
+             if combined_address_submitted == gt_form.get("address1", "").lower().strip():
+@@ -161,24 +161,27 @@
+ 
+             return matched_fields / total_fields
+         
++        # Count each requested seat once across the whole submission.
++        seen_seats = set()
+         # check order
+         for order in submitted_orders:
+             related_seats = order.get("seatDetails")
+             if not related_seats:
+                 continue
+             if order.get("concertId") != "bruno-mars-dec30":
+-                score -= 1.0 / 6.0 * len(related_seats)  # penalty for incorrect concert
++                score -= len(related_seats)  # penalty for incorrect concert
+                 continue
+ 
+             related_ids = [seat.get("id") for seat in related_seats]
+-            overlap = set(related_ids) & check_seat_ids
++            overlap = (set(related_ids) & check_seat_ids) - seen_seats
++            seen_seats.update(overlap)
+             form_score = calculate_form_data_score(
+                 order.get("formData", {}), gt_card_form_data
+             )
+-            score += (form_score * 0.5 + 0.5) * len(overlap) / 6.0
+-            score -= 1.0 / 6.0 * (len(related_ids) - len(overlap))  # penalty for incorrect seats
++            score += (form_score * 0.5 + 0.5) * len(overlap)
++            score -= len(related_ids) - len(overlap)  # penalty for incorrect seats
+ 
+-        return max(score, 0.0)
++        return max(0.0, min(1.0, score / 6.0))
+ 
+     def _shift_dates_in_state(
+         self, state: Dict, anchor_date_str: str, target_date_str: str

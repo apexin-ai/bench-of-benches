@@ -1,0 +1,42 @@
+--- before/evaluation_examples/task_class/task_105.py	2026-12-30 08:53:40.209112240 +0000
++++ after/evaluation_examples/task_class/task_105.py	2026-12-30 08:53:40.209138001 +0000
+@@ -100,15 +100,15 @@
+                 "bash",
+                 "-lc",
+                 (
+-                    "set -e\n"
++                    "set -euo pipefail\n"
+                     "SLICER_BIN=/opt/Slicer/Slicer\n"
+                     "if [ ! -x \"$SLICER_BIN\" ]; then\n"
+                     "SLICER_BIN=\"$(PATH=\"/home/user/.local/bin:$PATH\" command -v Slicer || "
+                     "command -v 3D-Slicer || command -v slicer || true)\"\n"
+                     "fi\n"
+                     "if [ -z \"$SLICER_BIN\" ]; then\n"
+-                    "SLICER_BIN=\"$(find /opt /usr/local /home/user -maxdepth 6 -type f "
+-                    "\\( -name Slicer -o -name 3D-Slicer -o -name slicer \\) -perm /111 2>/dev/null | head -n 1)\"\n"
++                    "SLICER_BIN=\"$( (find /opt /usr/local /home/user -maxdepth 6 -type f "
++                    "\\( -name Slicer -o -name 3D-Slicer -o -name slicer \\) -perm /111 2>/dev/null | head -n 1) || true )\"\n"
+                     "fi\n"
+                     "if [ -z \"$SLICER_BIN\" ] || [ ! -x \"$SLICER_BIN\" ]; then\n"
+                     "INSTALL_BASE=/home/user/.local/opt\n"
+@@ -172,8 +172,8 @@
+                     "if kill -0 \"$LAUNCHED_PID\" 2>/dev/null; then\n"
+                     "RUNNING_PID=\"$LAUNCHED_PID\"\n"
+                     "else\n"
+-                    "RUNNING_PID=\"$(ps -eo pid=,args= | grep -E 'SlicerApp|/opt/Slicer|3D Slicer' "
+-                    "| grep -v grep | grep -v 'bash -lc' | awk 'NR==1 {print $1}')\"\n"
++                    "RUNNING_PID=\"$( (ps -eo pid=,args= | grep -E 'SlicerApp|/opt/Slicer|3D Slicer' "
++                    "| grep -v grep | grep -v 'bash -lc' | awk 'NR==1 {print $1}') || true )\"\n"
+                     "fi\n"
+                     "if [ -z \"$RUNNING_PID\" ] && [ \"$WINDOW_DETECTED\" != 1 ]; then\n"
+                     "printf '%s\\n' '3D Slicer was found but did not stay running.' >&2\n"
+@@ -181,7 +181,8 @@
+                     "fi\n"
+                 ),
+             ],
+-            quiet=True,
++            quiet=False,
++            check=True,
+             timeout=180,
+         )
+ 

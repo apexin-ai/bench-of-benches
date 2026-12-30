@@ -1,0 +1,332 @@
+--- before/evaluation_examples/task_class/task_079.py	2026-12-30 08:53:40.188628795 +0000
++++ after/evaluation_examples/task_class/task_079.py	2026-12-30 08:53:40.188660723 +0000
+@@ -383,22 +383,8 @@
+             except Exception as e:
+                 logger.warning("[Task079] Failed to download ref slide %d: %s", i, e)
+ 
+-        # Download gold slides (ground truth with NexaChain content)
+-        # for B (content) VLM checks.
++        # Content checks in _check_content_filling are rule-based and do not consume gold PNGs.
+         gold_slides: Dict[int, str] = {}
+-        for i in range(1, self.NUM_SLIDES + 1):
+-            try:
+-                path = get_cloud_file(
+-                    env,
+-                    {
+-                        "path": f"{HF_BASE}/gold_slides/slide_{i:02d}.png",
+-                        "dest": f"gold_slide_{i:02d}.png",
+-                    },
+-                )
+-                if path and os.path.exists(path):
+-                    gold_slides[i] = path
+-            except Exception as e:
+-                logger.warning("[Task079] Failed to download gold slide %d: %s", i, e)
+ 
+         # ==============================================================
+         # Scoring
+@@ -563,12 +549,72 @@
+ _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+ 
+ 
++_P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
++_COLOR_TAGS = frozenset({
++    f"{{{_A_NS}}}srgbClr", f"{{{_A_NS}}}schemeClr", f"{{{_A_NS}}}prstClr",
++    f"{{{_A_NS}}}scrgbClr", f"{{{_A_NS}}}hslClr", f"{{{_A_NS}}}sysClr",
++})
++_PYRAMID_PRSTS = frozenset({
++    "trapezoid", "triangle", "rtTriangle", "isoTriangle", "parallelogram",
++    "pentagon", "hexagon", "rect", "snip1Rect", "snip2SameRect", "quadArrow",
++})
++
++
++def _has_visible_color(elem) -> bool:
++    for child in elem:
++        if child.tag in _COLOR_TAGS:
++            alpha = child.find(f"{{{_A_NS}}}alpha")
++            if alpha is not None:
++                try:
++                    if int(alpha.get("val", "100000")) <= 0:
++                        continue
++                except (TypeError, ValueError):
++                    continue
++            return True
++    return False
++
++
++def _is_valid_shadow_elem(elem) -> bool:
++    if elem.tag == f"{{{_A_NS}}}outerShdw":
++        if not _has_visible_color(elem):
++            return False
++        for attr in ("blurRad", "dist"):
++            raw = elem.get(attr)
++            if raw is not None:
++                try:
++                    if int(raw) > 0:
++                        return True
++                except (TypeError, ValueError):
++                    pass
++        for attr in ("sx", "sy"):
++            raw = elem.get(attr)
++            if raw is not None:
++                try:
++                    if int(raw) > 100000:
++                        return True
++                except (TypeError, ValueError):
++                    pass
++        return False
++    if elem.tag == f"{{{_A_NS}}}prstShdw":
++        return bool(elem.get("prst")) and _has_visible_color(elem)
++    return False
++
++
+ def _count_outer_shadows(prs: Presentation, slide_idx: int) -> int:
+-    """Count <a:outerShdw> elements on a slide (1-based)."""
++    """Count visible <a:outerShdw>/<a:prstShdw> effects on real shapes (at most 1 per effectLst)."""
+     if slide_idx < 1 or slide_idx > len(prs.slides):
+         return 0
+     slide = prs.slides[slide_idx - 1]
+-    return len(slide._element.findall(f".//{{{_A_NS}}}outerShdw"))
++    count = 0
++    shape_tags = {f"{{{_P_NS}}}sp", f"{{{_P_NS}}}pic", f"{{{_P_NS}}}grpSp", f"{{{_P_NS}}}cxnSp"}
++    for effect_lst in slide._element.iter(f"{{{_A_NS}}}effectLst"):
++        parent = effect_lst.getparent()
++        grandparent = parent.getparent() if parent is not None else None
++        if grandparent is None or grandparent.tag not in shape_tags:
++            continue
++        if any(_is_valid_shadow_elem(child) for child in effect_lst):
++            count += 1
++    return count
+ 
+ 
+ def _count_leaf_shapes(prs: Presentation, slide_idx: int) -> int:
+@@ -581,20 +627,210 @@
+                ".//{http://schemas.openxmlformats.org/presentationml/2006/main}sp"))
+ 
+ 
++def _shape_fill_signature(sp) -> Optional[str]:
++    sp_pr = sp.find(f"{{{_P_NS}}}spPr")
++    if sp_pr is None:
++        return None
++    if sp_pr.find(f"{{{_A_NS}}}noFill") is not None:
++        return None
++    solid = sp_pr.find(f"{{{_A_NS}}}solidFill")
++    if solid is not None and _has_visible_color(solid):
++        parts = []
++        for c in solid:
++            if c.tag in _COLOR_TAGS:
++                mods = ",".join(f"{m.tag.rsplit('}', 1)[-1]}={m.get('val', '')}" for m in c)
++                parts.append(f"{c.tag.rsplit('}', 1)[-1]}:{c.get('val', '')}:{mods}")
++        return "solid:" + "|".join(parts)
++    if sp_pr.find(f"{{{_A_NS}}}gradFill") is not None:
++        return "grad"
++    if sp_pr.find(f"{{{_A_NS}}}pattFill") is not None:
++        return "patt"
++    style = sp.find(f"{{{_P_NS}}}style")
++    if style is not None:
++        fill_ref = style.find(f"{{{_A_NS}}}fillRef")
++        if fill_ref is not None and fill_ref.get("idx", "0") != "0" and _has_visible_color(fill_ref):
++            return "style:" + fill_ref.get("idx", "")
++    return None
++
++
++def _shape_has_3d_effect(elem) -> bool:
++    sp_pr = elem.find(f"{{{_P_NS}}}spPr")
++    if sp_pr is None:
++        return False
++    sp3d = sp_pr.find(f"{{{_A_NS}}}sp3d")
++    if sp3d is not None:
++        for attr in ("extrusionH", "contourW"):
++            try:
++                if int(sp3d.get(attr, "0")) > 0:
++                    return True
++            except (TypeError, ValueError):
++                pass
++        if sp3d.find(f"{{{_A_NS}}}bevelT") is not None or sp3d.find(f"{{{_A_NS}}}bevelB") is not None:
++            return True
++    scene3d = sp_pr.find(f"{{{_A_NS}}}scene3d")
++    if scene3d is not None:
++        cam = scene3d.find(f"{{{_A_NS}}}camera")
++        if cam is not None and cam.get("prst"):
++            return True
++    return False
++
++
++def _real_sp_box(sp) -> Optional[Tuple[int, int, int, int, str, Optional[str], str]]:
++    """Return (x, y, right, bottom, geom_kind, fill_sig, text) for a visible geometric <p:sp>."""
++    sp_pr = sp.find(f"{{{_P_NS}}}spPr")
++    if sp_pr is None:
++        return None
++    xfrm = sp_pr.find(f"{{{_A_NS}}}xfrm")
++    if xfrm is None:
++        return None
++    off = xfrm.find(f"{{{_A_NS}}}off")
++    ext = xfrm.find(f"{{{_A_NS}}}ext")
++    if off is None or ext is None:
++        return None
++    try:
++        x, y = int(off.get("x")), int(off.get("y"))
++        w, h = int(ext.get("cx")), int(ext.get("cy"))
++    except (TypeError, ValueError):
++        return None
++    if w <= 0 or h <= 0:
++        return None
++    geom_kind = None
++    prst = sp_pr.find(f"{{{_A_NS}}}prstGeom")
++    if prst is not None and prst.get("prst"):
++        geom_kind = prst.get("prst")
++    else:
++        cust = sp_pr.find(f"{{{_A_NS}}}custGeom")
++        if cust is not None:
++            path_lst = cust.find(f"{{{_A_NS}}}pathLst")
++            if path_lst is not None and any(len(p) > 0 for p in path_lst):
++                geom_kind = "custGeom"
++    if not geom_kind:
++        return None
++    fill_sig = _shape_fill_signature(sp)
++    ln = sp_pr.find(f"{{{_A_NS}}}ln")
++    has_stroke = (
++        ln is not None
++        and ln.find(f"{{{_A_NS}}}noFill") is None
++        and ln.get("w") != "0"
++        and any(_has_visible_color(c) for c in ln if c.tag == f"{{{_A_NS}}}solidFill")
++    )
++    if not fill_sig and not has_stroke:
++        return None
++    text = "".join((t.text or "") for t in sp.iter(f"{{{_A_NS}}}t")).strip()
++    return (x, y, x + w, y + h, geom_kind, fill_sig, text)
++
++
++def _grp_box(grp) -> Optional[Tuple[int, int, int, int]]:
++    grp_pr = grp.find(f"{{{_P_NS}}}grpSpPr")
++    if grp_pr is None:
++        return None
++    xfrm = grp_pr.find(f"{{{_A_NS}}}xfrm")
++    if xfrm is None:
++        return None
++    off = xfrm.find(f"{{{_A_NS}}}off")
++    ext = xfrm.find(f"{{{_A_NS}}}ext")
++    if off is None or ext is None:
++        return None
++    try:
++        x, y = int(off.get("x")), int(off.get("y"))
++        w, h = int(ext.get("cx")), int(ext.get("cy"))
++    except (TypeError, ValueError):
++        return None
++    if w <= 0 or h <= 0:
++        return None
++    return (x, y, x + w, y + h)
++
++
++def _boxes_touch_or_overlap(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int], pad: int = 250000) -> bool:
++    return not (a[2] + pad < b[0] or b[2] + pad < a[0] or a[3] + pad < b[1] or b[3] + pad < a[1])
++
++
+ def _pyramid_has_3d(prs: Presentation, slide_idx: int, group_names: List[str]) -> bool:
+-    """Check if pyramid groups have multiple child shapes (3D restored).
+-    Degraded version has 1 child per group; restored should have 2-3."""
++    """Check if 3D pyramid geometry was restored without relying on hidden Google Slides group names.
++
++    Rejects empty <p:sp/> spoofs and full-slide picture pastes while accepting:
++    1) original or nested pyramid groups with >=2 real visible geometric shapes;
++    2) real visible DrawingML 3D (<a:sp3d>/<a:scene3d>) on pyramid shapes;
++    3) external side/top filled polygon faces added adjacent to existing pyramid tiers;
++    4) regrouped/unwrapped multi-face 3D pyramid geometry with shaded faces.
++    """
+     if slide_idx < 1 or slide_idx > len(prs.slides):
+         return False
++    if _has_fullslide_picture(prs, slide_idx):
++        return False
+     slide = prs.slides[slide_idx - 1]
+-    for shape in slide.shapes:
+-        if shape.name in group_names:
+-            child_count = sum(
+-                1 for c in shape.element
+-                if c.tag.split('}')[-1] in ('sp', 'grpSp')
+-            )
+-            if child_count >= 2:
++    root = slide._element
++    wanted = set(group_names)
++    named_groups = []
++    named_group_sps = set()
++
++    for grp in root.iter(f"{{{_P_NS}}}grpSp"):
++        nv = grp.find(f"{{{_P_NS}}}nvGrpSpPr/{{{_P_NS}}}cNvPr")
++        gname = nv.get("name", "") if nv is not None else ""
++        if gname in wanted:
++            named_groups.append(grp)
++            real_sps = [sp for sp in grp.iter(f"{{{_P_NS}}}sp") if _real_sp_box(sp) is not None]
++            for sp in grp.iter(f"{{{_P_NS}}}sp"):
++                named_group_sps.add(sp)
++            if len(real_sps) >= 2:
+                 return True
++            if any(_shape_has_3d_effect(sp) for sp in real_sps):
++                return True
++
++    # Check DrawingML 3D effect on any real visible polygon shape on the slide.
++    all_real_faces = []
++    for sp in root.iter(f"{{{_P_NS}}}sp"):
++        info = _real_sp_box(sp)
++        if info is None:
++            continue
++        if _shape_has_3d_effect(sp):
++            return True
++        x, y, r, b, geom_kind, fill_sig, text = info
++        if fill_sig and (geom_kind == "custGeom" or geom_kind in _PYRAMID_PRSTS):
++            if (r - x) >= 80000 and (b - y) >= 80000 and len(text) <= 20:
++                all_real_faces.append((sp, info))
++
++    # Case 3: Original pyramid groups remain single-child, and agent added
++    # top-level / sibling shaded 3D side/top faces adjacent to >=2 tiers.
++    if named_groups:
++        tier_boxes = []
++        for grp in named_groups:
++            box = _grp_box(grp)
++            if box is not None:
++                tier_boxes.append(box)
++        external_faces = [
++            info for sp, info in all_real_faces
++            if sp not in named_group_sps and not info[6]
++        ]
++        matched_tiers = sum(
++            1 for tb in tier_boxes
++            if any(_boxes_touch_or_overlap(tb, ef[:4]) for ef in external_faces)
++        )
++        if matched_tiers >= max(2, len(tier_boxes) // 2):
++            return True
++        return False
++
++    # Case 4: Original groups were ungrouped/regrouped under new names.
++    regrouped_3d_tiers = 0
++    for grp in root.iter(f"{{{_P_NS}}}grpSp"):
++        faces = []
++        for sp in grp.iter(f"{{{_P_NS}}}sp"):
++            info = _real_sp_box(sp)
++            if info is not None and info[5] and (info[4] == "custGeom" or info[4] in _PYRAMID_PRSTS) and len(info[6]) <= 20:
++                faces.append(info)
++        distinct_fills = {f[5] for f in faces}
++        if len(faces) >= 2 and len(distinct_fills) >= 2:
++            regrouped_3d_tiers += 1
++    if regrouped_3d_tiers >= 2:
++        return True
++
++    # Unwrapped flat top-level multi-face pyramid: requires >=2 shaded faces per tier.
++    non_text_poly_faces = [
++        info for _, info in all_real_faces
++        if not info[6] and (info[4] == "custGeom" or info[4] in ("trapezoid", "triangle", "rtTriangle", "isoTriangle", "parallelogram"))
++    ]
++    if len(non_text_poly_faces) >= max(4, 2 * len(group_names)):
++        return True
+     return False
+ 
+ 
+@@ -850,8 +1086,8 @@
+     ])
+ 
+     # ── A11: Shadows — rule-based <a:outerShdw> counts vs gold thresholds ──
+-    # Gold/deg shadow counts per slide: S5=9/8, S13=6/5, S14=5/4, S19=8/6,
+-    # S26=5/4. Threshold = gold-count exactly: DEG is short on every slide, so
++    # Gold/deg shadow counts per slide: S5=9/7, S13=6/4, S14=5/3, S19=8/6,
++    # S26=5/3. Threshold = gold-count exactly: DEG is short on every slide, so
+     # the agent must actively restore all shadows to pass. (S24 was originally
+     # checked here but has 0 shadows in gold — replaced with S26. S19 absorbs
+     # the 4 pts freed by removing the broken A5 VLM check, since slide 19's

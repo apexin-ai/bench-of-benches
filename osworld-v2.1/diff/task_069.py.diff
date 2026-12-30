@@ -1,0 +1,104 @@
+--- before/evaluation_examples/task_class/task_069.py	2026-12-30 08:53:40.183085121 +0000
++++ after/evaluation_examples/task_class/task_069.py	2026-12-30 08:53:40.183134667 +0000
+@@ -661,7 +661,8 @@
+     state_endpoint = entry["state_endpoint"]
+     cookie_header = entry.get("cookie") or f"user_id={entry['user_id_cookie']}"
+     resp = requests.get(state_endpoint,
+-                        headers={"Cookie": cookie_header}, timeout=30)
++                        headers={"Cookie": cookie_header}, timeout=30,
++                        verify=website_tls_certificate_verify())
+     resp.raise_for_status()
+     body = resp.json()
+     return body.get("state", body)
+@@ -673,10 +674,43 @@
+     cookie_header = entry.get("cookie") or f"user_id={entry['user_id_cookie']}"
+     resp = requests.put(state_endpoint, json=new_state,
+                         headers={"Content-Type": "application/json",
+-                                 "Cookie": cookie_header}, timeout=30)
++                                 "Cookie": cookie_header}, timeout=30,
++                        verify=website_tls_certificate_verify())
+     resp.raise_for_status()
+ 
+ 
++def _reload_browser_tabs(setup_controller: "SetupController") -> None:
++    """Reload open MailHub and Calendar tabs over CDP so GUI reflects injected state."""
++    from playwright.sync_api import sync_playwright
++
++    vm_ip = getattr(setup_controller, "vm_ip", None)
++    chromium_port = getattr(setup_controller, "chromium_port", None)
++    if not vm_ip or not chromium_port:
++        return
++    cdp_url = f"http://{vm_ip}:{chromium_port}"
++    target_hosts = {
++        urlparse(build_website_url(app)).netloc.lower()
++        for app in ("mailhub", "calendar")
++    }
++    for attempt in range(3):
++        try:
++            with sync_playwright() as p:
++                browser = p.chromium.connect_over_cdp(cdp_url)
++                for context in browser.contexts:
++                    for page in context.pages:
++                        host = urlparse(page.url or "").netloc.lower()
++                        if host in target_hosts:
++                            try:
++                                page.reload(wait_until="domcontentloaded", timeout=15000)
++                            except Exception as exc:
++                                logger.warning("Task069 tab reload failed for %s: %s", page.url, exc)
++            return
++        except Exception as exc:
++            logger.warning("Task069 CDP reload attempt %d/3 failed: %s", attempt + 1, exc)
++            if attempt < 2:
++                time.sleep(1.0)
++
++
+ def _read_valid_state(fetch, app: str) -> Dict:
+     """Retry unavailable/invalid snapshots; never turn a transport error into zero."""
+     field = "emails" if app == "mailhub" else "events"
+@@ -1447,12 +1481,22 @@
+             r"\b(?:quarterly(?:\s+product)?\s+review|qpr|(?:this|the|our)\s+meeting)\b", record, re.I
+         ):
+             contexts.append(record)
++    reschedule_from_re = re.compile(
++        r"\b(?:rescheduled|moved|changed|shifted|postponed|pushed|originally(?:\s+scheduled)?)\s+"
++        r"(?:from|for)\s+"
++        r"(?:(?:Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:rs(?:day)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)\s*,?\s*)?"
++        r"(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)"
++        r"(?=(?:\s*,\s*|\s+)(?:to|->|\u2192|\(?\s*now\b))",
++        re.I,
++    )
+     for context in contexts:
+         # A later review is legitimate context, not this meeting's date.
+         context = re.split(
+             r"\b(?:next|following|future|upcoming)\s+(?:quarterly\s+|product\s+)?(?:meeting|review)\b",
+             context, flags=re.I,
+         )[0]
++        # Strip historical pre-reschedule date when explicitly paired with a new target date.
++        context = reschedule_from_re.sub("rescheduled", context)
+         for match in _DATE.finditer(context):
+             if re.search(r"\b(?:due|deadline|by)\s*$", context[:match.start()], re.I):
+                 continue
+@@ -1814,6 +1858,7 @@
+         self._phase2_meeting_threads |= _meeting_threads(
+             _get_sent_emails(_fetch_app_state(cache_dir, "mailhub"), self.USER_EMAIL)
+         )
++        _reload_browser_tabs(setup_controller)
+ 
+     def phase_2_instruction(self) -> str:
+         return self.PHASE2_INSTRUCTION
+@@ -1958,6 +2003,7 @@
+         self._phase3_sent_baseline = Counter(_email_signature(email) for email in sent)
+         events = _fetch_app_state(cache_dir, "calendar")["data"]["events"]
+         self._phase3_calendar_baseline = Counter(_event_signature(event) for event in events)
++        _reload_browser_tabs(setup_controller)
+ 
+     def phase_3_instruction(self) -> str:
+         return self.PHASE3_INSTRUCTION
+@@ -2054,6 +2100,7 @@
+             ),
+         ])
+         self._phase4_sent_baseline = _capture_sent_baseline(cache_dir)
++        _reload_browser_tabs(setup_controller)
+ 
+     def phase_4_instruction(self) -> str:
+         return self.PHASE4_INSTRUCTION

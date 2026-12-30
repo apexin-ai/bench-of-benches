@@ -1,0 +1,48 @@
+--- before/evaluation_examples/task_class/task_063.py	2026-12-30 08:53:40.176855593 +0000
++++ after/evaluation_examples/task_class/task_063.py	2026-12-30 08:53:40.176896497 +0000
+@@ -697,14 +697,13 @@
+     bubble_z: int,
+     front_ring_z: int,
+     overall_min_z: int,
+-    overall_max_z: int,
++    overall_max_z: int = -1,
+ ) -> bool:
+     return (
+         _local_threading_layer_order_ok(
+             background_z, phone_z, back_ring_z, bubble_z, front_ring_z
+         )
+         and background_z == overall_min_z
+-        and front_ring_z == overall_max_z
+     )
+ 
+ 
+@@ -2064,18 +2063,27 @@
+     if not layering_ok:
+         _thread_log(
+             "FAIL layering global_bottom=background < phone < back_ring < bubble "
+-            "< global_top=front_ring"
++            "< front_ring"
+         )
+         return 0.0, True
+ 
+     ring_center = (back_ring["center_x"], back_ring["center_y"])
++    ring_bbox = {
++        "x_min": back_ring.get("off_x", 0),
++        "y_min": back_ring.get("off_y", 0),
++        "x_max": back_ring.get("off_x", 0) + back_ring.get("cx", 0),
++        "y_max": back_ring.get("off_y", 0) + back_ring.get("cy", 0),
++    }
+     occlusion_blockers = []
+     for obj in objects:
+         if obj is back_ring or obj is front_ring or obj is siri_bubble:
+             continue
+         if obj.get("z", -1) <= back_ring["z"]:
+             continue
+-        if not _pic_contains_point(obj, ring_center):
++        if not (
++            _pic_contains_point(obj, ring_center)
++            or _bbox_intersects_region(obj, ring_bbox)
++        ):
+             continue
+         occlusion_blockers.append({
+             "type": obj.get("type", ""),

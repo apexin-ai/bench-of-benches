@@ -1,0 +1,53 @@
+--- before/evaluation_examples/task_class/task_019.py	2026-12-30 08:53:40.144867905 +0000
++++ after/evaluation_examples/task_class/task_019.py	2026-12-30 08:53:40.144896052 +0000
+@@ -149,9 +149,14 @@
+     # Measured on the fixed source assets downloaded in setup. These trim points match
+     # the first appearance of the large yellow ending screen for each clip.
+     EXPECTED_TRIMMED_DURATIONS = {
+-        "Chiikawa_episode1.mp4": 61.0,
+-        "Chiikawa_episode2.mp4": 61.0,
+-        "Chiikawa_episode3.mp4": 61.0,
++        "Chiikawa_episode1.mp4": 60.06,
++        "Chiikawa_episode2.mp4": 60.06,
++        "Chiikawa_episode3.mp4": 60.06,
++    }
++    EXPECTED_SOURCE_DURATIONS = {
++        "Chiikawa_episode1.mp4": 90.14,
++        "Chiikawa_episode2.mp4": 90.14,
++        "Chiikawa_episode3.mp4": 90.14,
+     }
+     MERGE_ORDER = ["pudding", "cream soup", "Egypt"]
+     DURATION_TOLERANCE = 1.0
+@@ -374,25 +379,14 @@
+             return entries
+ 
+         def _get_source_clip_info() -> Dict[str, Dict[str, Optional[float]]]:
+-            clip_info: Dict[str, Dict[str, Optional[float]]] = {}
+-            for filename in self.CLIPS:
+-                remote_path = f"/home/user/Desktop/{filename}"
+-                local_path = _safe_get_vm_file(remote_path, filename)
+-                if not local_path:
+-                    clip_info[filename] = {
+-                        "duration": None,
+-                        "ending_start": None,
+-                    }
+-                    continue
+-
+-                duration = _get_video_duration(local_path)
+-                ending_start = self.EXPECTED_TRIMMED_DURATIONS.get(filename)
+-                clip_info[filename] = {
+-                    "duration": duration,
+-                    "ending_start": ending_start,
++            # Use immutable reference constants instead of re-reading writable Desktop clips.
++            return {
++                filename: {
++                    "duration": self.EXPECTED_SOURCE_DURATIONS.get(filename),
++                    "ending_start": self.EXPECTED_TRIMMED_DURATIONS.get(filename),
+                 }
+-
+-            return clip_info
++                for filename in self.CLIPS
++            }
+ 
+         # ==========================================
+         # Part 1: Per-clip watermarks & trimming (0.2 total, strict all-or-nothing)

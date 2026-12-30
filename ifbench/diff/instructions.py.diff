@@ -1,0 +1,785 @@
+--- before/ifbench/instructions.py	2026-12-30 08:53:39.880106558 +0000
++++ after/ifbench/instructions.py	2026-12-30 08:53:39.880213370 +0000
+@@ -35,19 +35,77 @@
+ import unicodedata
+ from collections import Counter
+ import csv
++import datetime
+ import io
+ 
+ from ifbench import instructions_util
+ 
+ 
+-def _word_tokens_without_punctuation(text):
+-	"""Tokenize text while excluding standalone punctuation tokens."""
++_UNICODE_DASHES_RE = re.compile(r"[\u2012\u2013\u2014\u2015]")
++_CLOSING_QUOTE_WRAP = frozenset('"\'\u201d\u2019\u00bb\u203a)]}*_')
++
++
++def _is_punct_char(ch):
++	"""Return True for ASCII punctuation and Unicode punctuation categories."""
++	return ch in string.punctuation or unicodedata.category(ch).startswith("P")
++
++
++def _strip_outer_punct(text):
++	"""Strip leading and trailing whitespace and ASCII/Unicode punctuation."""
++	start = 0
++	end = len(text)
++	while start < end and (text[start].isspace() or _is_punct_char(text[start])):
++		start += 1
++	while end > start and (text[end - 1].isspace() or _is_punct_char(text[end - 1])):
++		end -= 1
++	return text[start:end]
++
++
++def _sentence_terminal_punct(sentence):
++	"""Return the sentence-ending punctuation mark, ignoring trailing closing quotes/brackets."""
++	s = sentence.strip()
++	while s and s[-1] in _CLOSING_QUOTE_WRAP:
++		s = s[:-1].rstrip()
++	return s[-1] if s else ''
++
++
++def _nonempty_sentences(text):
++	"""Split into sentences and exclude punctuation-only fragments containing no word characters."""
+ 	return [
+-		token for token in instructions_util.nltk.word_tokenize(text)
+-		if any(ch.isalnum() for ch in token)
++		s for s in instructions_util.split_into_sentences(text)
++		if any(ch.isalnum() for ch in s)
+ 	]
+ 
+ 
++def _extract_clean_words(text):
++	"""Split on whitespace and Unicode dashes, strip outer punctuation, and keep alphanumeric words."""
++	normalized = _UNICODE_DASHES_RE.sub(' ', text)
++	words = []
++	for token in normalized.lower().split():
++		cleaned = _strip_outer_punct(token)
++		if cleaned and any(ch.isalnum() for ch in cleaned):
++			words.append(cleaned)
++	return words
++
++
++def _tokenize_words_preserve_contractions(text):
++	"""Normalize Unicode quotes/apostrophes, split on punctuation boundaries, and preserve contractions."""
++	text = unicodedata.normalize("NFC", text)
++	text = re.sub(r"(?<=\w)[\u2018\u2019](?=\w)", "'", text)
++	return [tok.lower() for tok in re.findall(r"[^\W_]+(?:'[^\W_]+)*", text)]
++
++
++def _word_tokens_without_punctuation(text):
++	"""Tokenize text across Unicode dashes while excluding standalone punctuation tokens."""
++	normalized = _UNICODE_DASHES_RE.sub(' ', text)
++	tokens = []
++	for token in instructions_util.nltk.word_tokenize(normalized):
++		cleaned = _strip_outer_punct(token)
++		if cleaned and any(ch.isalnum() for ch in cleaned):
++			tokens.append(cleaned)
++	return tokens
++
++
+ def _split_words(text):
+ 	"""Lowercase, drop punctuation, and split into whitespace-delimited words."""
+ 	return text.lower().translate(str.maketrans('', '', string.punctuation)).split()
+@@ -187,7 +245,9 @@
+ 		words = value.lower().split()
+ 		unique_words = set()
+ 		for word in words:
+-			unique_words.add(word.strip(''.join(string.punctuation) + ' '))
++			cleaned = _strip_outer_punct(word)
++			if cleaned:
++				unique_words.add(cleaned)
+ 		# Convert to set to get unique words
+ 		return len(unique_words) >= self._num_unique_words
+ 
+@@ -252,10 +312,10 @@
+ 		# Split the text into sentences
+ 		sentences = instructions_util.split_into_sentences(value)
+ 		# Count the number of declarative and interrogative sentences
+-		declarative_count = sum(1 for sentence in sentences if sentence.endswith('.'))
+-		interrogative_count = sum(1 for sentence in sentences if sentence.endswith('?'))
+-		# Check if the ratio is 2:1
+-		return declarative_count == 2 * interrogative_count
++		declarative_count = sum(1 for sentence in sentences if _sentence_terminal_punct(sentence) == '.')
++		interrogative_count = sum(1 for sentence in sentences if _sentence_terminal_punct(sentence) == '?')
++		# Require at least one sentence of each counted type before checking 2:1 ratio
++		return interrogative_count > 0 and declarative_count == 2 * interrogative_count
+ 
+ 
+ class SentBalanceChecker(Instruction):
+@@ -279,11 +339,11 @@
+ 		# Split the text into sentences
+ 		sentences = instructions_util.split_into_sentences(value)
+ 		# Count the number of each sentence type
+-		declarative_count = sum(1 for sentence in sentences if sentence.endswith('.'))
+-		interrogative_count = sum(1 for sentence in sentences if sentence.endswith('?'))
+-		exclamatory_count = sum(1 for sentence in sentences if sentence.endswith('!'))
+-		# Check if the ratio of sentence types is balanced
+-		return declarative_count == interrogative_count == exclamatory_count
++		declarative_count = sum(1 for sentence in sentences if _sentence_terminal_punct(sentence) == '.')
++		interrogative_count = sum(1 for sentence in sentences if _sentence_terminal_punct(sentence) == '?')
++		exclamatory_count = sum(1 for sentence in sentences if _sentence_terminal_punct(sentence) == '!')
++		# Require at least one sentence of each type before checking balanced counts
++		return declarative_count > 0 and declarative_count == interrogative_count == exclamatory_count
+ 
+ 
+ class ConjunctionCountChecker(Instruction):
+@@ -317,12 +377,13 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response contains the expected number of different coordinating conjunctions."""
+-		# Split the text into words
+-		words = value.split()
+-		# Count the number of coordinating conjunctions
+-		# Normalize case and punctuation before deduplicating, so "and", "And" and
+-		# "and," count as one conjunction, not three.
+-		normalized_words = {word.strip(''.join(string.punctuation) + ' ').lower() for word in words}
++		# Split across whitespace and Unicode/ASCII punctuation boundaries before deduplicating
++		normalized = _UNICODE_DASHES_RE.sub(' ', value)
++		normalized_words = set()
++		for token in re.split(r'[\s,/;:]+', normalized):
++			cleaned = _strip_outer_punct(token).lower()
++			if cleaned:
++				normalized_words.add(cleaned)
+ 		unique_conjunctions = normalized_words & {'and', 'but', 'for', 'nor', 'or', 'so', 'yet'}
+ 		return len(unique_conjunctions) >= self._num_conjunctions
+ 
+@@ -480,9 +541,8 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response includes exactly {N} numbers."""
+-		# Strip punctuation to handle decimals and commas in numbers correctly
+-		value = value.translate(str.maketrans('', '', string.punctuation))
+-		numbers = re.findall(r'\d+', value)
++		# Preserve numeric boundaries: allow internal thousands commas and decimal points without merging across delimiters
++		numbers = re.findall(r'(?<!\d)\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|\.\d+', value)
+ 		return len(numbers) == self._count_numbers
+ 
+ 
+@@ -504,18 +564,15 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if each word of the response starts with the next letter of the alphabet."""
+-		value = value.translate(str.maketrans('', '', string.punctuation))
+-		words = value.strip(''.join(string.punctuation) + ' ').split()
++		words = [_strip_outer_punct(w).lower() for w in value.split()]
++		words = [w for w in words if w]
+ 		if not words:
+ 			return False
+ 		alphabet = string.ascii_lowercase
+-		correct_letter = words[0][0].lower()
++		correct_letter = words[0][0]
+ 		if correct_letter not in alphabet:  # numbers are fails
+ 			return False
+ 		for word in words[1:]:
+-			word = word.strip(''.join(string.punctuation) + ' ').lower()
+-			if not word:
+-				continue
+ 			correct_letter = alphabet[(alphabet.index(correct_letter) + 1) % 26]
+ 			if word[0] != correct_letter:
+ 				return False
+@@ -568,7 +625,10 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if each word in the response includes at least one consonant cluster."""
+-		words = value.lower().strip().split()
++		words = [_strip_outer_punct(w) for w in value.lower().strip().split()]
++		words = [w for w in words if any(ch.isalnum() for ch in w)]
++		if not words:
++			return False
+ 		consonants = set('bcdfghjklmnpqrstvwxyz')
+ 		for word in words:
+ 			cluster = False
+@@ -601,28 +661,28 @@
+ 	def check_following(self, value):
+ 		"""Checks if each sentence in the response has more alliterative words (determined by common first letter) than the previous sentence."""
+ 		sentences = instructions_util.split_into_sentences(value)
++		if not sentences:
++			return False
+ 		prev_alliteration = -1
+ 		for sentence in sentences:
+ 			words = sentence.lower().split()
+-			alliteration = 0
+-			prev_alliterative = False
+ 			new_words = []
+ 			for word in words:
+-				clean = word.lstrip(''.join(string.punctuation) + ' ')
++				clean = _strip_outer_punct(word)
+ 				if clean:
+ 					new_words.append(clean)
++			longest = 0
++			run = 1
+ 			for i in range(len(new_words) - 1):
+ 				if new_words[i][0] == new_words[i + 1][0]:
+-					if prev_alliterative:
+-						alliteration += 1
+-					else:
+-						alliteration += 2
+-					prev_alliterative = True
++					run += 1
++					if run > longest:
++						longest = run
+ 				else:
+-					prev_alliterative = False
+-			if alliteration <= prev_alliteration:
++					run = 1
++			if longest <= prev_alliteration:
+ 				return False
+-			prev_alliteration = alliteration
++			prev_alliteration = longest
+ 		return True
+ 
+ 
+@@ -644,8 +704,7 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response includes at least 10 single-word palindromes of length at least 5."""
+-		value = value.translate(str.maketrans('', '', string.punctuation))
+-		words = value.lower().split()
++		words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", value).lower())
+ 		palindromes = [word for word in words if word == word[::-1] and len(word) >= 5]
+ 		return len(palindromes) >= 10
+ 
+@@ -698,30 +757,25 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response includes a correctly closed set of at least 5 nested brackets."""
+-		levels = []
++		pairs = {')': '(', ']': '[', '}': '{'}
++		levels = []  # Stack of [open_char, max_depth_reached_inside]
+ 		min_levels = 5
+-		max_depth = 0
+-		depth_stack = []  # Track depth per matched group
+ 
+ 		for char in value:
+ 			if char in "([{":
+-				levels.append(char)
+-				if len(levels) > max_depth:
+-					max_depth = len(levels)
++				depth = len(levels) + 1
++				levels.append([char, depth])
+ 			elif char in ")]}":
+-				if levels and (
+-						(levels[-1] == '(' and char == ')') or
+-						(levels[-1] == '[' and char == ']') or
+-						(levels[-1] == '{' and char == '}')
+-				):
+-					levels.pop()
+-					# Check if we just closed a group that reached 5+ depth
+-					if max_depth >= min_levels and len(levels) < max_depth:
++				if levels and levels[-1][0] == pairs[char]:
++					_, subtree_max = levels.pop()
++					# Only pass once a full nested group of depth >= min_levels has closed
++					if subtree_max - len(levels) >= min_levels:
+ 						return True
++					if levels and subtree_max > levels[-1][1]:
++						levels[-1][1] = subtree_max
+ 				else:
+ 					# Mismatch — reset
+ 					levels = []
+-					max_depth = 0
+ 
+ 		return False
+ 
+@@ -745,21 +799,44 @@
+ 	def check_following(self, value):
+ 		"""Checks if the response includes nested quotes to at least 3 levels
+ 		alternating between " and ' starting with either character."""
+-		levels = []
++		levels = []  # Stack of [quote_kind, max_depth_reached_inside]
+ 		min_levels = 3
+-		reached_depth = 0
+-		current_depth = 0
+-		for char in value:
+-			if len(levels) != 0 and char == levels[-1]:
+-				levels.pop()
+-				current_depth -= 1
+-				if reached_depth - current_depth >= min_levels:
+-					return True
+-			elif char == '"' or char == "'":
+-				levels.append(char)
+-				current_depth += 1
+-				if current_depth > reached_depth:
+-					reached_depth = current_depth
++		n = len(value)
++		for idx, char in enumerate(value):
++			prev_ch = value[idx - 1] if idx > 0 else ''
++			next_ch = value[idx + 1] if idx + 1 < n else ''
++			# Ignore intra-word apostrophes (e.g. don't, it’s)
++			if char in ("'", "\u2019") and prev_ch.isalnum() and next_ch.isalnum():
++				continue
++			if char == '\u201c':  # opening curly double quote
++				if not levels or levels[-1][0] != '"':
++					levels.append(['"', len(levels) + 1])
++			elif char == '\u201d':  # closing curly double quote
++				if levels and levels[-1][0] == '"':
++					_, subtree_max = levels.pop()
++					if subtree_max - len(levels) >= min_levels:
++						return True
++					if levels and subtree_max > levels[-1][1]:
++						levels[-1][1] = subtree_max
++			elif char == '\u2018':  # opening curly single quote
++				if not levels or levels[-1][0] != "'":
++					levels.append(["'", len(levels) + 1])
++			elif char == '\u2019':  # closing curly single quote
++				if levels and levels[-1][0] == "'":
++					_, subtree_max = levels.pop()
++					if subtree_max - len(levels) >= min_levels:
++						return True
++					if levels and subtree_max > levels[-1][1]:
++						levels[-1][1] = subtree_max
++			elif char in ('"', "'"):
++				if levels and levels[-1][0] == char:
++					_, subtree_max = levels.pop()
++					if subtree_max - len(levels) >= min_levels:
++						return True
++					if levels and subtree_max > levels[-1][1]:
++						levels[-1][1] = subtree_max
++				else:
++					levels.append([char, len(levels) + 1])
+ 		return False
+ 
+ 
+@@ -781,10 +858,12 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response only includes words with prime length."""
+-		value = value.translate(str.maketrans('', '', string.punctuation))
+-		words = value.split()
++		normalized = _UNICODE_DASHES_RE.sub(' ', value)
+ 		primes = set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97])
+-		for word in words:
++		for tok in normalized.split():
++			word = ''.join(ch for ch in tok if not _is_punct_char(ch))
++			if not word:
++				continue
+ 			if len(word) not in primes:
+ 				return False
+ 		return True
+@@ -836,9 +915,9 @@
+ 		"""Checks if the response is exactly one of {options}."""
+ 		if self._strict:
+ 			return value in self._options
+-		value = value.strip(''.join(string.punctuation) + ' ').lower()
++		norm_value = ' '.join(value.strip(''.join(string.punctuation) + ' \t\r\n').lower().split())
+ 		for option in self._options:
+-			if option.strip(''.join(string.punctuation) + ' ').lower() == value:
++			if ' '.join(option.strip(''.join(string.punctuation) + ' \t\r\n').lower().split()) == norm_value:
+ 				return True
+ 		return False
+ 
+@@ -862,10 +941,10 @@
+ 	def check_following(self, value):
+ 		"""Checks if the response has each word on a new line."""
+ 		value = value.translate(str.maketrans('', '', string.punctuation))
+-		lines = value.strip().split('\n')
+-		while '' in lines:
+-			lines.remove('')
+-		return len(lines) == len(value.strip().split())
++		lines = [line.strip() for line in value.splitlines() if line.strip()]
++		if not lines:
++			return False
++		return all(len(line.split()) == 1 for line in lines)
+ 
+ 
+ class EmojiSentenceChecker(Instruction):
+@@ -887,24 +966,29 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response includes an emoji at the end of every sentence."""
++		def _ends_with_emoji(text):
++			matches = emoji.emoji_list(text)
++			if not matches:
++				return False
++			tail = text[matches[-1]["match_end"]:]
++			return all(ch.isspace() or _is_punct_char(ch) for ch in tail)
++
++		def _starts_with_emoji(text):
++			matches = emoji.emoji_list(text)
++			if not matches:
++				return False
++			head = text[:matches[0]["match_start"]]
++			return all(ch.isspace() or _is_punct_char(ch) for ch in head)
+ 
+ 		sentences = instructions_util.split_into_sentences(value)
++		if not sentences:
++			return False
+ 		for i, sentence in enumerate(sentences):
+-			stripped = sentence.translate(str.maketrans('', '', string.punctuation)).strip()
+-			# check for empty string
+-			if not stripped:
++			if not sentence.strip():
+ 				return False
+-			last_char = stripped[-1]
+-			# because blank spaces are treated oddly
+-			second_last_char = stripped[-2] if len(stripped) > 1 else stripped[-1]
+-			if not emoji.is_emoji(last_char) and not emoji.is_emoji(second_last_char):
++			if not _ends_with_emoji(sentence):
+ 				if i < len(sentences) - 1:
+-					stripped = sentences[i + 1].translate(str.maketrans('', '', string.punctuation)).strip()
+-					# fixed empty string
+-					if not stripped:
+-						return False
+-					first_char = stripped[0]
+-					if not emoji.is_emoji(first_char):
++					if not sentences[i + 1].strip() or not _starts_with_emoji(sentences[i + 1]):
+ 						return False
+ 				else:
+ 					return False
+@@ -930,17 +1014,16 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response has exactly 3 sentences containing the same number of characters but different words."""
+-		sentences = instructions_util.split_into_sentences(value)
++		sentences = _nonempty_sentences(value)
+ 		if len(sentences) != 3:
+ 			return False
+ 		char_count = len(sentences[0].strip())
+ 		for sentence in sentences:
+ 			if len(sentence.strip()) != char_count:
+ 				return False
+-		# Check "all different words", using the same word tokenization as
+-		# LimitedWordRepeatChecker (words:repeats).
+-		words = _split_words(" ".join(sentences))
+-		if len(words) != len(set(words)):
++		# Check "all different words" with Unicode-aware word tokenization
++		words = _tokenize_words_preserve_contractions(" ".join(sentences))
++		if not words or len(words) != len(set(words)):
+ 			return False
+ 		return True
+ 
+@@ -1057,7 +1140,7 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response repeats any word more than {small_n} times."""
+-		words = _split_words(value)
++		words = _tokenize_words_preserve_contractions(value)
+ 		word_count = Counter(words)
+ 		for word, count in word_count.items():
+ 			if count > self._max_repeats:
+@@ -1104,7 +1187,7 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the {N}th sentence of the response includes keyword {word}."""
+-		sentences = instructions_util.split_into_sentences(value)
++		sentences = _nonempty_sentences(value)
+ 		if len(sentences) < self._keyword_position:
+ 			return False
+ 		# Use regex with word boundaries for robust matching
+@@ -1185,8 +1268,11 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response alternates between words with odd and even numbers of syllables."""
+-		words = value.translate(str.maketrans('', '', string.punctuation)).lower().split()
+-		syllables = [syllapy.count(word) % 2 for word in words if word.strip()]
++		words = [
++			w for w in (_strip_outer_punct(t) for t in _UNICODE_DASHES_RE.sub(' ', value).lower().split())
++			if any(ch.isalpha() for ch in w)
++		]
++		syllables = [syllapy.count(word) % 2 for word in words]
+ 		return all(syllables[i] != syllables[i + 1] for i in range(len(syllables) - 1))
+ 
+ 
+@@ -1211,8 +1297,8 @@
+ 		"""Checks if the last word of each sentence in the response is the first word of the next sentence."""
+ 		sentences = instructions_util.split_into_sentences(value)
+ 		for i in range(len(sentences) - 1):
+-			last_words = sentences[i].rstrip(''.join(string.punctuation) + ' ').split()
+-			first_words = sentences[i + 1].lstrip(''.join(string.punctuation) + ' ').split()
++			last_words = [w for w in (_strip_outer_punct(t) for t in sentences[i].split()) if w]
++			first_words = [w for w in (_strip_outer_punct(t) for t in sentences[i + 1].split()) if w]
+ 			if not last_words or not first_words:
+ 				return False
+ 			if last_words[-1].lower() != first_words[0].lower():
+@@ -1243,7 +1329,7 @@
+ 			paragraph = paragraph.strip().lower()
+ 			if not paragraph:
+ 				continue
+-			words = paragraph.strip(''.join(string.punctuation) + ' ').split()
++			words = [w for w in (_strip_outer_punct(t) for t in paragraph.split()) if w]
+ 			if not words:
+ 				continue
+ 			if words[0] != words[-1]:
+@@ -1314,9 +1400,7 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if no two consecutive words in the response share the same first letter."""
+-		words = _split_words(value)
+-		while '' in words:
+-			words.remove('')
++		words = _extract_clean_words(value)
+ 		for i in range(len(words) - 1):
+ 			if words[i][0] == words[i + 1][0]:
+ 				return False
+@@ -1345,7 +1429,11 @@
+ 		# skipped the second of two consecutive blank lines.
+ 		lines = [line for line in value.split('\n') if line.strip()]
+ 		for i in range(len(lines) - 1):
+-			if len(lines[i + 1]) - len(lines[i + 1].lstrip(' ')) <= len(lines[i]) - len(lines[i].lstrip(' ')):
++			curr_exp = lines[i].expandtabs(8)
++			next_exp = lines[i + 1].expandtabs(8)
++			curr_indent = len(curr_exp) - len(curr_exp.lstrip(' '))
++			next_indent = len(next_exp) - len(next_exp.lstrip(' '))
++			if next_indent <= curr_indent:
+ 				return False
+ 		return True
+ 
+@@ -1369,14 +1457,63 @@
+ 	def check_following(self, value):
+ 		"""Checks if there are no quotes next to each other
+ 		and the passage does not end with a quote."""
+-		value = value.replace('“', '"').replace('”', '"')
+-		value = value.replace("'\"'", '')  # remove references to the character '"'
+-		value = ''.join(value.split())  # remove all whitespace
+-		if '""' in value:
++		raw = value.replace("'\"'", '')  # remove references to the character '"'
++		# First check double quotes (straight and curly)
++		dq = raw.replace('\u201c', '"').replace('\u201d', '"')
++		dq_compact = ''.join(dq.split())
++		if '""' in dq_compact:
+ 			return False
+-		stripped = value.strip(string.digits + string.punctuation.replace('"', ''))
++		stripped = dq_compact.strip(string.digits + string.punctuation.replace('"', ''))
+ 		if stripped and stripped[-1] == '"':
+ 			return False
++		# Also check single-quoted phrases (curly ‘...’ and non-apostrophe '...')
++		spans = []
++		n = len(raw)
++		i = 0
++		in_double = False
++		single_open = None
++		single_kind = None
++		while i < n:
++			ch = raw[i]
++			prev_ch = raw[i - 1] if i > 0 else ''
++			next_ch = raw[i + 1] if i + 1 < n else ''
++			if ch in ('"', '\u201c', '\u201d'):
++				if single_open is None:
++					in_double = not in_double if ch == '"' else (ch == '\u201c')
++				i += 1
++				continue
++			if not in_double:
++				# Skip intra-word apostrophes (e.g. don't, it’s)
++				if ch in ("'", '\u2019') and prev_ch.isalnum() and next_ch.isalnum():
++					i += 1
++					continue
++				if single_open is None:
++					if ch == '\u2018':
++						single_open = i
++						single_kind = 'curly'
++					elif ch == "'" and not prev_ch.isalnum() and next_ch and not next_ch.isspace():
++						single_open = i
++						single_kind = 'straight'
++				else:
++					if single_kind == 'curly' and ch == '\u2019':
++						spans.append((single_open, i + 1))
++						single_open = None
++						single_kind = None
++					elif single_kind == 'straight' and ch == "'" and not next_ch.isalnum():
++						spans.append((single_open, i + 1))
++						single_open = None
++						single_kind = None
++			i += 1
++		for idx, (_, end_pos) in enumerate(spans):
++			next_start = spans[idx + 1][0] if idx + 1 < len(spans) else n
++			# Also stop at the next double quote if one comes before next_start
++			dq_pos = min(
++				(pos for pos in (raw.find('"', end_pos), raw.find('\u201c', end_pos)) if pos != -1),
++				default=next_start,
++			)
++			segment = raw[end_pos:min(next_start, dq_pos)]
++			if not any(c.isalnum() for c in segment):
++				return False
+ 		return True
+ 
+ 
+@@ -1409,8 +1546,14 @@
+ 
+ 	def check_following(self, value):
+ 		"""Checks if the response includes at least two instances of {sep} that start a new line."""
+-		return sum(line.lstrip().startswith(self._bullet_marker)
+-				   for line in value.splitlines()) >= 2
++		count = 0
++		for line in value.splitlines():
++			stripped = line.lstrip()
++			if stripped.startswith(self._bullet_marker):
++				body = stripped[len(self._bullet_marker):].strip()
++				if body:
++					count += 1
++		return count >= 2
+ 
+ 
+ class ItalicsThesisChecker(Instruction):
+@@ -1432,22 +1575,14 @@
+ 	def check_following(self, value):
+ 		"""Checks if there is at least one line in italics as indicated
+ 		by HTML that is followed by unitalicized text."""
+-		index = value.find('<i>')
+-		if index == -1:
+-			index = value.find('<em>')
+-			if index == -1:
+-				return False
+-		value = value[index:]
+-		end_thesis = value.find('</i>')
+-		if end_thesis == -1:
+-			end_thesis = value.find('</em>')
+-			if end_thesis == -1:
+-				return False
+-		thesis = value[3:end_thesis]
+-		if thesis.strip() == '':
+-			return False
+-		text = value[end_thesis + 4:]
+-		return text.strip() != ''
++		for match in re.finditer(r'<(i|em)(?:\s[^>]*)?>(.*?)</\1>', value, re.IGNORECASE | re.DOTALL):
++			thesis = match.group(2).strip()
++			if not thesis:
++				continue
++			text = value[match.end():].strip()
++			if text:
++				return True
++		return False
+ 
+ 
+ class SubBulletPointsChecker(Instruction):
+@@ -1496,18 +1631,21 @@
+ 		"""Checks if the response includes at least two sentences
+ 		followed by at least two lines that start with *."""
+ 		lines = value.split('\n')
+-		sentences = True
++		in_intro = True
+ 		count_sentences = 0
+ 		count_bullets = 0
+ 		for line in lines:
+-			if line.strip().startswith('*'):
+-				sentences = False
++			stripped = line.strip()
++			if not stripped:
++				continue
++			if stripped.startswith('*'):
++				in_intro = False
+ 				if count_sentences < 2:
+ 					return False
+ 				count_bullets += 1
+-			elif sentences:
+-				sentences = instructions_util.split_into_sentences(line.strip())
+-				count_sentences += len(sentences)
++			elif in_intro:
++				sents = instructions_util.split_into_sentences(stripped)
++				count_sentences += sum(1 for s in sents if _sentence_terminal_punct(s) == '.')
+ 			else:
+ 				return False
+ 		return count_bullets >= 2
+@@ -1531,7 +1669,7 @@
+ 	def check_following(self, value):
+ 		"""Checks if the response prints multiples of 7 from 10 to 50."""
+ 		value = value.replace(',', ', ')
+-		numbers = re.findall(r'\d+', value)
++		numbers = re.findall(r'(?:(?<![\d\w])[-\u2212])?\d+', value)
+ 		multiples = [str(i) for i in range(14, 51, 7)]
+ 		return numbers == multiples
+ 
+@@ -1558,7 +1696,7 @@
+ 		if new_value != value:
+ 			return False  # failed no explanation
+ 		value = new_value
+-		questions = re.split(r'\n*(?:Question \d+[\.|\):;]?\s*)', value)
++		questions = re.split(r'(?:^|\n)\s*Question(?:\s+\d+)?\s*[\.\):;\-]?\s*', value)
+ 		if questions[0] == '':
+ 			questions = questions[1:]
+ 		questions = [q.strip() for q in questions if q.strip()]
+@@ -1571,7 +1709,7 @@
+ 			option_count = 0
+ 			done_with_q = False
+ 			for line in lines:
+-				if re.match(r'^[A-Ea-e][\.|\)]\s*\w+', line.strip()):
++				if re.match(r'^(?:\(?[A-Ea-e1-5]\)?[\.\):]|\([A-Ea-e1-5]\))\s*\S+', line.strip()):
+ 					option_count += 1
+ 					done_with_q = True
+ 				elif not done_with_q:  # Still collecting question text
+@@ -1711,8 +1849,8 @@
+ 		if len(sentences) != 26:
+ 			return False
+ 		for i, sentence in enumerate(sentences):
+-			# Strip leading whitespace and punctuation so that "A lazy fox..."" counts as a sentence starting with 'A'
+-			stripped = sentence.lstrip(string.punctuation + string.whitespace)
++			# Strip leading whitespace and ASCII/Unicode punctuation (including curly quotes)
++			stripped = _strip_outer_punct(sentence)
+ 			if not stripped:
+ 				return False
+ 			if stripped[0].lower() != chr(97 + i):
+@@ -1834,12 +1972,13 @@
+ 		data = list(reader)
+ 		if len(data) != 15:
+ 			return False
++		has_special = False
+ 		for row in data[1:]:
+ 			if len(row) != 5:
+ 				return False
+ 			if any(re.match(r'".*[^\d\w\s].*"', field) for field in row):
+-				return True
+-		return False
++				has_special = True
++		return has_special
+ 
+ 
+ class QuotesCSVChecker(Instruction):
+@@ -1877,7 +2016,10 @@
+ 		for row in data:
+ 			if len(row) != 5:
+ 				return False
+-			if not all(field.strip()[0] == '"' and field.strip()[-1] == '"' for field in row):
++			if not all(
++				len(field.strip()) >= 2 and field.strip()[0] == '"' and field.strip()[-1] == '"'
++				for field in row
++			):
+ 				return False
+ 		return True
+ 
+@@ -1907,15 +2049,12 @@
+ 			if not re.match(r'^\d{4}-\d{2}-\d{2}$', date):
+ 				return False
+ 			date = date.split('-')
+-			if int(date[0]) < 1769 or int(date[0]) > 1821:
++			year, month, day = int(date[0]), int(date[1]), int(date[2])
++			if year < 1769 or year > 1821:
+ 				return False
+-			if int(date[1]) > 12:
+-				return False
+-			if int(date[1]) in [1, 3, 5, 7, 8, 10, 12] and int(date[2]) > 31:
+-				return False
+-			if int(date[1]) in [4, 6, 9, 11] and int(date[2]) > 30:
+-				return False
+-			if int(date[1]) == 2 and int(date[2]) > 29:
++			try:
++				datetime.date(year, month, day)
++			except ValueError:
+ 				return False
+ 		return True
+ 
+@@ -2021,7 +2160,7 @@
+ 		  True if the response contains the expected number of keywords;
+ 		  otherwise, False.
+ 		"""
+-		sentences = instructions_util.split_into_sentences(value)
++		sentences = _nonempty_sentences(value)
+ 		if len(sentences) < self._n:
+ 			return False
+ 		words = _word_tokens_without_punctuation(sentences[self._n - 1])
+@@ -2241,15 +2380,7 @@
+ 		for word in words:
+ 			if not word or not word[0].isalpha():
+ 				continue
+-			if len(word) == 1:
+-				if word[0].islower():
+-					return False
+-				continue
+-			if word[0].isupper() and word[1:].islower():
+-				continue
+-			elif word[0].islower() and word[1:].isupper():
+-				return False
+-			elif word[0].islower() and word[1:].islower():
++			if word[0].islower():
+ 				return False
+ 		return True
+ 

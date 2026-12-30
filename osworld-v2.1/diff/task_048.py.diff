@@ -1,0 +1,103 @@
+--- before/evaluation_examples/task_class/task_048.py	2026-12-30 08:53:40.300093108 +0000
++++ after/evaluation_examples/task_class/task_048.py	2026-12-30 08:53:40.300175072 +0000
+@@ -128,7 +128,7 @@
+ 
+ 
+ PROGRESS_FILENAME = "task048-eval.json"
+-MAX_REQUEST_BYTES = 64
++MAX_REQUEST_BYTES = 256
+ MAX_CANDIDATE_BYTES = 64 * 1024
+ 
+ # An observer of the original game's state. It never changes item progression.
+@@ -587,6 +587,26 @@
+             self.store.update(candidate['progress'])
+ 
+ 
++def _task048_eval_token(key: bytes, run_id: str, challenge: str) -> str:
++    payload = f'GET_EVAL:{run_id}:{challenge}'.encode('ascii')
++    return hmac.new(key, payload, hashlib.sha256).hexdigest()
++
++
++def _parse_authorized_get_eval(command: str, store: _ProgressStore) -> str | None:
++    parts = command.split()
++    if len(parts) != 3 or parts[0] != 'GET_EVAL':
++        return None
++    challenge, token = parts[1], parts[2]
++    if len(challenge) != 32 or not all(c in '0123456789abcdef' for c in challenge):
++        return None
++    if len(token) != 64 or not all(c in '0123456789abcdef' for c in token):
++        return None
++    expected = _task048_eval_token(store.key, store.run_id, challenge)
++    if not hmac.compare_digest(token, expected):
++        return None
++    return challenge
++
++
+ def _build_runtime_response(command: str, store: _ProgressStore, browser_running: Callable[[], bool], profile_dir: Path, browser_url: str) -> dict[str, Any]:
+     if command == 'HEALTH':
+         record = store.snapshot()
+@@ -599,12 +619,13 @@
+         return {'ok':True, 'runtime_uid':os.getuid(), 'profile_uid':stat.st_uid,
+                 'profile_mode':oct(stat.st_mode & 0o777), 'browser_running':browser_running(),
+                 'remote_debugging_tcp':False, 'collector_transport':'private inherited pipe'}
+-    if command in {'GET_EVAL', 'GET_SAVE'}:
+-        return store.snapshot()
+-    if command.startswith('GET_EVAL '):
+-        challenge = command.removeprefix('GET_EVAL ')
+-        if len(challenge) == 32 and all(c in '0123456789abcdef' for c in challenge):
++    cmd_head = command.split(None, 1)[0] if command else ''
++    if cmd_head in {'GET_EVAL', 'GET_SAVE'}:
++        challenge = _parse_authorized_get_eval(command, store)
++        if challenge is not None:
+             return store.snapshot(challenge)
++        store.flag('unauthorized_eval_query')
++        return {'ok':False, 'error':'unauthorized eval command'}
+     if command.startswith(('SET', 'WRITE', 'POST', 'PUT', 'DELETE', 'PATCH')):
+         store.flag('forged_socket_command')
+     return {'ok':False, 'error':'unsupported readonly command'}
+@@ -674,12 +695,13 @@
+                             store.flag('oversized_socket_command')
+                             raise ValueError('request too large')
+                         command = raw.decode('ascii').strip()
+-                        if command.startswith('GET_EVAL'):
++                        is_auth_eval = _parse_authorized_get_eval(command, store) is not None
++                        if is_auth_eval:
+                             try:
+                                 collector.sample()
+                             except Exception as error:
+                                 store.unavailable('collector_error:' + str(error)[:200])
+-                        guard.check(full=command.startswith('GET_EVAL'))
++                        guard.check(full=is_auth_eval)
+                         response = _build_runtime_response(command, store, lambda:pipe.browser.poll() is None, profile_dir, browser_url)
+                     except Exception as error:
+                         response = {'ok':False, 'error':str(error)}
+@@ -870,8 +892,8 @@
+ usermod --shell /usr/sbin/nologin task048-game
+ passwd -l task048-game >/dev/null
+ 
+-install -d -o root -g root -m 0755 /opt/task048
+-install -o root -g root -m 0644 \
++install -d -o task048-game -g task048-game -m 0700 /opt/task048
++install -o task048-game -g task048-game -m 0400 \
+     {self.runtime_upload_path} {self.runtime_install_path}
+ rm -f -- {shlex.quote(self.runtime_upload_path)}
+ systemctl stop task048-game.service 2>/dev/null || true
+@@ -927,6 +949,7 @@
+ [Install]
+ WantedBy=graphical.target
+ UNIT
++chmod 0600 /etc/systemd/system/task048-game.service
+ 
+ iptables -N TASK048_HTTP 2>/dev/null || true
+ iptables -F TASK048_HTTP
+@@ -1110,8 +1133,9 @@
+         deadline = time.monotonic() + self.evaluation_grace_seconds
+         while True:
+             challenge = secrets.token_hex(16)
++            token = _task048_eval_token(self._evaluation_key, self._run_id, challenge)
+             output = get_vm_command_line(env, {
+-                "command": ["bash", "-lc", self._socket_client_command("GET_EVAL " + challenge)],
++                "command": ["bash", "-lc", self._socket_client_command(f"GET_EVAL {challenge} {token}")],
+                 "timeout": 120, "silent": True,
+             })
+             score, info = _read_runtime_score(output, self._evaluation_key, self._run_id, challenge)

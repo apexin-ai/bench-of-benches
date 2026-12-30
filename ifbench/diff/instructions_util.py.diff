@@ -1,0 +1,27 @@
+--- before/ifbench/instructions_util.py	2026-12-30 08:53:39.890492640 +0000
++++ after/ifbench/instructions_util.py	2026-12-30 08:53:39.890540558 +0000
+@@ -17,6 +17,7 @@
+ import functools
+ import random
+ import re
++import unicodedata
+ 
+ import immutabledict
+ import nltk
+@@ -1619,6 +1620,7 @@
+ 
+ def count_words(text):
+     """Counts the number of words."""
++    text = unicodedata.normalize("NFC", text)
+     tokenizer = nltk.tokenize.RegexpTokenizer(r"\w+")
+     tokens = tokenizer.tokenize(text)
+     num_words = len(tokens)
+@@ -1639,7 +1641,7 @@
+ 
+ def count_stopwords(text):
+     """Counts the number of stopwords."""
+-    """Counts the number of stopwords."""
++    text = unicodedata.normalize("NFC", text)
+     stopwords = nltk.corpus.stopwords.words('english')
+     tokenizer = nltk.tokenize.RegexpTokenizer(r"\w+")
+     tokens = tokenizer.tokenize(text)

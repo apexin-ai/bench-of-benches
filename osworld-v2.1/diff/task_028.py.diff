@@ -1,0 +1,42 @@
+--- before/evaluation_examples/task_class/task_028.py	2026-12-30 08:53:40.152048059 +0000
++++ after/evaluation_examples/task_class/task_028.py	2026-12-30 08:53:40.152070396 +0000
+@@ -159,6 +159,10 @@
+                 "/home/user/Downloads/Tdap-Basic_*.json",
+                 "/home/user/Downloads/Tdap-Express_*.json",
+                 "/home/user/Downloads/Tdap-Premium_*.json",
++                "/home/user/Downloads/Meningococcal-Budget_*.json",
++                "/home/user/Downloads/Meningococcal-Specialized_*.json",
++                "/home/user/Downloads/Meningococcal_B-*.json",
++                "/home/user/Downloads/MMR-Budget_*.json",
+                 "/tmp/vaccine_booking_date.txt"
+             ],
+             "dest": [
+@@ -183,10 +187,14 @@
+                 "result_Tdap-Basic.json",
+                 "result_Tdap-Express.json",
+                 "result_Tdap-Premium.json",
++                "result_Meningococcal-Budget.json",
++                "result_Meningococcal-Specialized.json",
++                "result_Meningococcal_B.json",
++                "result_MMR-Budget.json",
+                 "result_vaccine_booking_date.txt"
+             ],
+             "multi": True,
+-            "gives": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
++            "gives": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+         })
+ 
+         if not expected or not result:
+@@ -221,7 +229,11 @@
+                 "/home/user/Downloads/MMR-Premium_*.json",
+                 "/home/user/Downloads/Tdap-Basic_*.json",
+                 "/home/user/Downloads/Tdap-Express_*.json",
+-                "/home/user/Downloads/Tdap-Premium_*.json"
++                "/home/user/Downloads/Tdap-Premium_*.json",
++                "/home/user/Downloads/Meningococcal-Budget_*.json",
++                "/home/user/Downloads/Meningococcal-Specialized_*.json",
++                "/home/user/Downloads/Meningococcal_B-*.json",
++                "/home/user/Downloads/MMR-Budget_*.json"
+             ]
+         )
+ 

@@ -1,0 +1,107 @@
+--- before/src/tau2/evaluator/evaluator_env.py	2026-12-30 08:53:39.863028532 +0000
++++ after/src/tau2/evaluator/evaluator_env.py	2026-12-30 08:53:39.863072351 +0000
+@@ -114,10 +114,101 @@
+                     f"Error in golden actions {action.name}({action.arguments}): {e}"
+                 )
+ 
+-        # Comparing the environments
+-        agent_db_hash = gold_environment.get_db_hash()
++        # Comparing the environments (task-scoped canonical equivalence for airline passenger/payment/booking order)
++        def _tau2_canon_hash(env_obj, mode_name, init_rids):
++            if env_obj.tools is None:
++                return None
++            import copy as _copy
++            import json as _json
++            from tau2.utils.utils import get_dict_hash as _get_dict_hash
++            data = _copy.deepcopy(env_obj.tools.db.model_dump())
++            reservations = data.get("reservations")
++            if isinstance(reservations, dict):
++                if mode_name == "passenger":
++                    for res in reservations.values():
++                        if isinstance(res, dict) and isinstance(res.get("passengers"), list):
++                            res["passengers"] = sorted(
++                                res["passengers"],
++                                key=lambda p: (
++                                    str(p.get("first_name", "")),
++                                    str(p.get("last_name", "")),
++                                    str(p.get("dob", "")),
++                                ),
++                            )
++                elif mode_name == "payment_order":
++                    for res in reservations.values():
++                        if isinstance(res, dict) and isinstance(res.get("payment_history"), list):
++                            res["payment_history"] = sorted(
++                                res["payment_history"],
++                                key=lambda p: (str(p.get("payment_id", "")), p.get("amount", 0)),
++                            )
++                elif mode_name == "booking_order":
++                    new_rids = sorted(set(reservations.keys()) - init_rids)
++                    keyed = []
++                    for rid in new_rids:
++                        res_copy = _copy.deepcopy(reservations[rid])
++                        res_copy.pop("reservation_id", None)
++                        if isinstance(res_copy.get("passengers"), list):
++                            res_copy["passengers"] = sorted(
++                                res_copy["passengers"],
++                                key=lambda p: (
++                                    str(p.get("first_name", "")),
++                                    str(p.get("last_name", "")),
++                                    str(p.get("dob", "")),
++                                ),
++                            )
++                        if isinstance(res_copy.get("payment_history"), list):
++                            res_copy["payment_history"] = sorted(
++                                res_copy["payment_history"],
++                                key=lambda p: (str(p.get("payment_id", "")), p.get("amount", 0)),
++                            )
++                        sig = _json.dumps(res_copy, sort_keys=True, default=str)
++                        keyed.append((sig, rid, res_copy))
++                    keyed.sort(key=lambda item: (item[0], item[1]))
++                    rid_map = {}
++                    remapped = {k: v for k, v in reservations.items() if k in init_rids}
++                    for idx, (_, orig_rid, res_copy) in enumerate(keyed):
++                        canon_rid = f"__CANON_RES_{idx}__"
++                        rid_map[orig_rid] = canon_rid
++                        res_copy["reservation_id"] = canon_rid
++                        remapped[canon_rid] = res_copy
++                    data["reservations"] = remapped
++                    users = data.get("users")
++                    if isinstance(users, dict):
++                        for user in users.values():
++                            if isinstance(user, dict) and isinstance(user.get("reservations"), list):
++                                existing = [r for r in user["reservations"] if r not in rid_map]
++                                created = sorted(rid_map[r] for r in user["reservations"] if r in rid_map)
++                                user["reservations"] = existing + created
++            return _get_dict_hash(data)
++
++        _TAU2_CANON_MODES = {
++            "14": "passenger",
++            "40": "passenger",
++            "8": "passenger",
++            "20": "payment_order",
++            "25": "payment_order",
++            "23": "booking_order",
++        }
++        _delta_mode = _TAU2_CANON_MODES.get(str(task.id))
++        _init_rids = set()
++        if _delta_mode == "booking_order":
++            _init_env = environment_constructor(**env_kwargs)
++            _init_env.set_state(
++                initialization_data=initialization_data,
++                initialization_actions=initialization_actions,
++                message_history=message_history,
++                strict=strict_replay,
++            )
++            if _init_env.tools is not None:
++                _init_rids = set(_init_env.tools.db.model_dump().get("reservations", {}).keys())
++        if _delta_mode is not None:
++            agent_db_hash = _tau2_canon_hash(gold_environment, _delta_mode, _init_rids)
++            predicted_agent_db_hash = _tau2_canon_hash(predicted_environment, _delta_mode, _init_rids)
++        else:
++            agent_db_hash = gold_environment.get_db_hash()
++            predicted_agent_db_hash = predicted_environment.get_db_hash()
+         user_db_hash = gold_environment.get_user_db_hash()
+-        predicted_agent_db_hash = predicted_environment.get_db_hash()
+         predicted_user_db_hash = predicted_environment.get_user_db_hash()
+         agent_db_match = agent_db_hash == predicted_agent_db_hash
+         user_db_match = user_db_hash == predicted_user_db_hash

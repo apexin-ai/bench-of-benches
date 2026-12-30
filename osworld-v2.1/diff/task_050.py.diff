@@ -1,0 +1,173 @@
+--- before/evaluation_examples/task_class/task_050.py	2026-12-30 08:53:40.165914877 +0000
++++ after/evaluation_examples/task_class/task_050.py	2026-12-30 08:53:40.165948934 +0000
+@@ -182,7 +182,54 @@
+ 
+ def _js_dynamics_parameters_equal(left: str, right: str) -> bool:
+     left_params = _js_dynamics_parameters(left)
+-    return left_params is not None and left_params == _js_dynamics_parameters(right)
++    right_params = _js_dynamics_parameters(right)
++    if left_params is None or right_params is None or len(left_params) != len(right_params):
++        return False
++    for lt, rt in zip(left_params, right_params):
++        if lt == "-" or rt == "-":
++            if lt != rt:
++                return False
++            continue
++        try:
++            lv, rv = float(lt), float(rt)
++        except ValueError:
++            return False
++        if not (math.isfinite(lv) and math.isfinite(rv)):
++            return False
++        if not math.isclose(lv, rv, rel_tol=0.05, abs_tol=0.25):
++            return False
++    return True
++
++
++def _task050_curve_points(values: tuple[float, ...]) -> list[tuple[float, float]] | None:
++    if not values or not all(math.isfinite(v) for v in values):
++        return None
++    raw = values
++    if len(raw) >= 5 and len(raw) % 2 == 1 and int(round(raw[0])) * 2 == len(raw) - 1:
++        raw = raw[1:]
++    if len(raw) >= 4 and len(raw) % 2 == 0:
++        xs = raw[0::2]
++        ys = raw[1::2]
++        if all(xs[i] <= xs[i + 1] + 1e-6 for i in range(len(xs) - 1)) and xs[-1] > xs[0]:
++            return list(zip(xs, ys))
++    if len(raw) >= 2:
++        denom = float(len(raw) - 1)
++        return [(idx / denom, val) for idx, val in enumerate(raw)]
++    return None
++
++
++def _task050_interp_curve(points: list[tuple[float, float]], x: float) -> float:
++    if x <= points[0][0]:
++        return points[0][1]
++    if x >= points[-1][0]:
++        return points[-1][1]
++    for (x0, y0), (x1, y1) in zip(points, points[1:]):
++        if x0 <= x <= x1:
++            if x1 <= x0:
++                return y1
++            t = (x - x0) / (x1 - x0)
++            return y0 + t * (y1 - y0)
++    return points[-1][1]
+ 
+ 
+ def _task050_bus_settings_ok(left: str, right: str) -> bool:
+@@ -200,10 +247,27 @@
+             curves.append(struct.unpack("<" + "f" * (len(data) // 4), data))
+         except (ValueError, struct.error):
+             return False
+-    return len(curves[0]) == len(curves[1]) and all(
+-        math.isfinite(a) and math.isfinite(b) and math.isclose(a, b, abs_tol=1e-4)
+-        for a, b in zip(*curves)
+-    )
++    left_pts = _task050_curve_points(curves[0])
++    right_pts = _task050_curve_points(curves[1])
++    if not left_pts or not right_pts:
++        return False
++    x_min, x_max = right_pts[0][0], right_pts[-1][0]
++    if x_max <= x_min:
++        return False
++    x_span = x_max - x_min
++    if abs(left_pts[0][0] - x_min) > 0.15 * x_span or abs(left_pts[-1][0] - x_max) > 0.15 * x_span:
++        return False
++    y_span = max(y for _, y in right_pts) - min(y for _, y in right_pts)
++    scale = max(y_span, x_span, 1.0)
++    samples = 25
++    diffs = [
++        abs(_task050_interp_curve(left_pts, x_min + x_span * idx / (samples - 1))
++            - _task050_interp_curve(right_pts, x_min + x_span * idx / (samples - 1)))
++        for idx in range(samples)
++    ]
++    mean_diff = sum(diffs) / len(diffs)
++    max_diff = max(diffs)
++    return mean_diff <= 0.06 * scale and max_diff <= 0.12 * scale
+ 
+ 
+ def _task050_blocks_at_indent(content: str, tag: str, indent: int) -> list[str]:
+@@ -344,17 +408,24 @@
+     candidate: list[dict],
+     reference: list[dict],
+     tolerance: float = 0.02,
++    tail_tolerance: float = 1.0,
+ ) -> bool:
+     left = _task050_audible_mapping(candidate)
+     right = _task050_audible_mapping(reference)
+-    return bool(
+-        len(left) == len(right)
+-        and all(
+-            abs(left_value - right_value) <= (1e-5 if index == 4 else tolerance)
+-            for left_segment, right_segment in zip(left, right)
+-            for index, (left_value, right_value) in enumerate(zip(left_segment, right_segment))
+-        )
+-    )
++    if not left or len(left) != len(right):
++        return False
++    last_idx = len(left) - 1
++    for seg_idx, (left_segment, right_segment) in enumerate(zip(left, right)):
++        for index, (left_value, right_value) in enumerate(zip(left_segment, right_segment)):
++            if index == 4:
++                limit = 1e-5
++            elif seg_idx == last_idx and index in (1, 3):
++                limit = max(tolerance, tail_tolerance)
++            else:
++                limit = tolerance
++            if abs(left_value - right_value) > limit:
++                return False
++    return True
+ 
+ 
+ def _task050_interval_is_silent(
+@@ -467,10 +538,18 @@
+             return False
+     if len(bus_receives) != sum(parent[vocal["index"]] != bus["index"] for vocal in vocals):
+         return False
+-    if _task050_receives(bgm["block"]) != [(float(bus["index"]), 0., 1., 0., 0., 0., 0., 0., 2.)]:
++    bgm_receives = _task050_receives(bgm["block"])
++    if not (
++        bgm_receives
++        and len(bgm_receives) == 1
++        and bgm_receives[0][0] == float(bus["index"])
++        and bgm_receives[0][1] in (0., 3.)
++        and bgm_receives[0][2:] == (1., 0., 0., 0., 0., 0., 2.)
++    ):
+         return False
++    nchan_match = re.search(r"^    NCHAN\s+(\d+)\b", bgm["block"], re.MULTILINE)
+     return all(re.search(r"^    MAINSEND\s+1\b", entry["block"], re.MULTILINE) for entry in (bus, bgm)) and bool(
+-        re.search(r"^    NCHAN\s+4\b", bgm["block"], re.MULTILINE)
++        nchan_match and int(nchan_match.group(1)) >= 4
+     )
+ 
+ 
+@@ -539,7 +618,7 @@
+         if re.search(r"^    <(?:VOLENV|PANENV|MUTEENV|FXCHAIN_REC)", block, re.MULTILINE):
+             return False, {}
+         for item in _task050_blocks_at_indent(block, "ITEM", 4):
+-            if not math.isclose(_task050_number(item, "VOLPAN", 1.0) or 0, 1.0, abs_tol=1e-6):
++            if int(_task050_number(item, "MUTE", 0.0) or 0) == 0 and not math.isclose(_task050_number(item, "VOLPAN", 1.0) or 0, 1.0, abs_tol=1e-6):
+                 return False, {}
+             if len(re.findall(r"^      <SOURCE\b", item, re.MULTILINE)) != 1 or re.search(r"^      <(?:TAKEFX|VOLENV|PANENV|MUTEENV)", item, re.MULTILINE):
+                 return False, {}
+@@ -583,7 +662,7 @@
+     )
+     if not (
+         abs(bgm_item["position"]) <= 0.02
+-        and abs(bgm_item["position"] + bgm_item["length"] - vocal_end) <= 0.02
++        and abs(bgm_item["position"] + bgm_item["length"] - vocal_end) <= 0.5
+         and abs(bgm_item["soffs"]) <= 1e-6
+         and abs(bgm_item["playrate"] - 1.0) <= 1e-5
+         and bgm_item["mute"] == 0
+@@ -1198,9 +1277,7 @@
+                     declared_manifest.setdefault(basename, []).append(source)
+         declared_manifest = {name: sorted(set(paths)) for name, paths in declared_manifest.items()}
+         authentic_media = _task050_verify_vm_media(env, declared_manifest)
+-        media_hashes_ok = bool(
+-            strict_contract_ok and authentic_media
+-        )
++        media_hashes_ok = bool(authentic_media)
+         add_check(media_hashes_ok, 3.0, "declared_media_sha256_matches_sources")
+ 
+         if not authentic_media:

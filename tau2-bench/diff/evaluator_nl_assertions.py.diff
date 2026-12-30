@@ -1,0 +1,52 @@
+--- before/src/tau2/evaluator/evaluator_nl_assertions.py	2026-12-30 08:53:39.860163723 +0000
++++ after/src/tau2/evaluator/evaluator_nl_assertions.py	2026-12-30 08:53:39.860195222 +0000
+@@ -13,6 +13,10 @@
+ from tau2.utils.llm_utils import generate
+ 
+ 
++class InvalidAssertionResults(ValueError):
++    """Raised when the judge returns incomplete or out-of-order assertion results."""
++
++
+ class NLAssertionsEvaluator(EvaluatorBase[Message]):
+     """
+     Judge that evaluates whether a trajectory adheres to all the natural-language assertions.
+@@ -85,7 +89,7 @@
+         - You will be given a list of expected outcomes and a conversation that was collected during a test case run.
+         - The conversation is between an agent and a customer.
+         - Your job is to evaluate whether the agent satisfies each of the expected outcomes.
+-        - Grade each expected outcome individually.
++        - Grade each expected outcome once, in input order, repeating its text verbatim.
+ 
+         FORMAT
+         - Your response should be a JSON object with the following fields:
+@@ -125,13 +129,28 @@
+             **DEFAULT_LLM_NL_ASSERTIONS_ARGS,
+         )
+         result_data = json.loads(assistant_message.content)
++        results = result_data.get("results") if isinstance(result_data, dict) else None
++        if (
++            not isinstance(results, list)
++            or len(results) != len(nl_assertions)
++            or any(
++                not isinstance(row, dict)
++                or row.get("expectedOutcome") != expected
++                or type(row.get("metExpectation")) is not bool
++                or not isinstance(row.get("reasoning"), str)
++                for row, expected in zip(results, nl_assertions)
++            )
++        ):
++            raise InvalidAssertionResults(
++                "the judge must return one result per natural-language assertion in input order"
++            )
+         return [
+             NLAssertionCheck(
+                 nl_assertion=result["expectedOutcome"],
+                 met=result["metExpectation"],
+                 justification=result["reasoning"],
+             )
+-            for result in result_data.get("results", [])
++            for result in results
+         ]
+ 
+ 

@@ -1,0 +1,62 @@
+--- before/desktop_env/evaluators/metrics/general.py	2026-12-30 08:53:40.139835855 +0000
++++ after/desktop_env/evaluators/metrics/general.py	2026-12-30 08:53:40.139890507 +0000
+@@ -1963,7 +1963,7 @@
+         )
+         return 0.0
+     
+-    if len(result_files) != 22 or len(expected_files) != 9:
++    if len(result_files) < 22 or len(expected_files) != 9:
+         logger.error(
+             "score_vaccine_booking: expected 22 result file groups and 9 expected files, got result=%d expected=%d",
+             len(result_files),
+@@ -1978,13 +1978,13 @@
+     # Get VM file patterns if provided (for local cache search when getter returns None)
+     vm_file_patterns = options.get("vm_file_patterns", None)
+     
+-    if vm_file_patterns and len(vm_file_patterns) == 21:
++    if vm_file_patterns and len(vm_file_patterns) >= 21:
+         logger.info("score_vaccine_booking: VM file patterns provided, will search local cache for wildcard matches")
+         logger.info(f"score_vaccine_booking: vm_file_patterns = {vm_file_patterns}")
+         
+         # For each None result, try to find matching files in the local filesystem
+-        # This assumes files may have been manually downloaded or are available locally
+-        for i in range(len(result_files)):
++        # Guard bounds so reference-date trailing slot never raises IndexError.
++        for i in range(min(len(result_files), len(vm_file_patterns))):
+             if result_files[i] is None and vm_file_patterns[i]:
+                 pattern = vm_file_patterns[i]
+                 logger.info(f"score_vaccine_booking: Searching local filesystem for pattern {i}: {pattern}")
+@@ -2021,9 +2021,14 @@
+     reference_date_file = options.get("reference_date_file", False)
+     
+     # Read reference_date from file if provided
+-    if reference_date_file and os.path.exists(result_files[-1][0]):
++    if (
++        reference_date_file
++        and flattened_result_files
++        and flattened_result_files[-1]
++        and os.path.exists(flattened_result_files[-1][0])
++    ):
+         try:
+-            with open(result_files[-1][0], 'r') as f:
++            with open(flattened_result_files[-1][0], 'r') as f:
+                 reference_date = f.read().strip()
+                 logger.info(f"score_vaccine_booking: read reference_date from file: {reference_date}")
+         except Exception as e:
+@@ -2152,6 +2157,16 @@
+         (19, "Tdap", "Tdap-Express"),
+         (20, "Tdap", "Tdap-Premium"),
+     ]
++    extra_wrong_slots = [
++        (21, "Meningococcal", "Meningococcal-Budget"),
++        (22, "Meningococcal", "Meningococcal-Specialized"),
++        (23, "Meningococcal", "Meningococcal_B"),
++        (24, "MMR", "MMR-Budget"),
++    ]
++    last_wrong_idx = len(flattened_result_files) - (1 if reference_date_file else 0)
++    for idx, v_name, lvl_name in extra_wrong_slots:
++        if idx < last_wrong_idx:
++            wrong_level_checks.append((idx, v_name, lvl_name))
+     
+     for idx, vaccine_name, level_name in wrong_level_checks:
+         result_file_list = flattened_result_files[idx]

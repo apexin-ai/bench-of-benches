@@ -1,0 +1,250 @@
+--- before/evaluation_examples/task_class/task_087.py	2026-12-30 08:53:40.195286842 +0000
++++ after/evaluation_examples/task_class/task_087.py	2026-12-30 08:53:40.195334016 +0000
+@@ -700,12 +700,19 @@
+     """Only native equations in a rendered text paragraph are editable math.
+ 
+     Loose OMML elsewhere in a shape is ignored by presentation applications.
+-    Both display and inline Office Math are supported.
++    Both display and inline Office Math (direct or mc:AlternateContent-wrapped)
++    are supported.
+     """
+     namespaces = dict(MATH_NS, p=qn("p:sp")[1:].split("}")[0],
+                       a=qn("a:p")[1:].split("}")[0],
+-                      a14="http://schemas.microsoft.com/office/drawing/2010/main")
+-    for wrapper in node.findall("./p:txBody/a:p/a14:m", namespaces):
++                      a14="http://schemas.microsoft.com/office/drawing/2010/main",
++                      mc="http://schemas.openxmlformats.org/markup-compatibility/2006")
++    wrappers = list(node.findall("./p:txBody/a:p/a14:m", namespaces))
++    for choice in node.findall("./p:txBody/a:p/mc:AlternateContent/mc:Choice", namespaces):
++        req = choice.get("Requires", "")
++        if "a14" in req.split() or not req:
++            wrappers.extend(choice.findall("a14:m", namespaces))
++    for wrapper in wrappers:
+         yield from wrapper.findall("m:oMathPara/m:oMath", namespaces)
+         yield from wrapper.findall("m:oMath", namespaces)
+ 
+@@ -724,22 +731,65 @@
+     return matches
+ 
+ 
++def _inherited_run_style(record, equation):
++    anc = equation
++    while anc is not None:
++        if anc.tag == qn("a:p"):
++            ppr = anc.find(qn("a:pPr"))
++            if ppr is not None:
++                def_rpr = ppr.find(qn("a:defRPr"))
++                if def_rpr is not None:
++                    return def_rpr
++            end_rpr = anc.find(qn("a:endParaRPr"))
++            if end_rpr is not None:
++                return end_rpr
++            break
++        anc = anc.getparent()
++    lst = record["node"].find("./" + qn("p:txBody") + "/" + qn("a:lstStyle"))
++    if lst is not None:
++        lvl1 = lst.find(qn("a:lvl1pPr"))
++        if lvl1 is not None:
++            def_rpr = lvl1.find(qn("a:defRPr"))
++            if def_rpr is not None:
++                return def_rpr
++    return None
++
++
++def _is_script_run(run, equation) -> bool:
++    script_tags = {
++        "{" + MATH_NS["m"] + "}sub",
++        "{" + MATH_NS["m"] + "}sup",
++    }
++    anc = run.getparent()
++    while anc is not None and anc is not equation:
++        if anc.tag in script_tags:
++            return True
++        anc = anc.getparent()
++    return False
++
++
+ def _readable_formula(record, equation, records, slide):
+     theme = _theme_accent_map(slide)
+     runs = equation.findall(".//m:r", MATH_NS) + equation.findall(".//" + qn("a:r"))
+     if not runs:
+         return False
++    inherited = _inherited_run_style(record, equation)
++    inherited_sz = int(inherited.get("sz")) if (inherited is not None and inherited.get("sz")) else 1800
+     for run in runs:
+         style = run.find(qn("a:rPr"))
+-        if style is None or int(style.get("sz", "0")) < 1400:
+-            return False
+-        if style.find(qn("a:noFill")) is not None:
++        raw_sz = style.get("sz") if style is not None else None
++        eff_sz = int(raw_sz) if raw_sz is not None else inherited_sz
++        min_sz = 800 if _is_script_run(run, equation) else 1400
++        if eff_sz < min_sz:
+             return False
+-        solid = style.find(qn("a:solidFill"))
+-        if solid is not None:
+-            rgb, alpha = _solid_rgb(solid, theme)
+-            if rgb is None or alpha < 25000 or min(rgb) > 235:
++        if style is not None:
++            if style.find(qn("a:noFill")) is not None:
+                 return False
++            solid = style.find(qn("a:solidFill"))
++            if solid is not None:
++                rgb, alpha = _solid_rgb(solid, theme)
++                if rgb is None or alpha < 25000 or min(rgb) > 235:
++                    return False
+     x, y, right, bottom = record["box"]
+     for front in records[records.index(record)+1:]:
+         fx, fy, fr, fb = front["box"]
+@@ -1331,9 +1381,24 @@
+         return _equation_points(result_prs, slide, expression, 6)
+     pts = 8.0
+     for record, equation in matches:
+-        styles = list(equation.iter(qn("a:rPr")))
+-        if (styles and all(s.get("b") in ("1", "true") for s in styles)
+-                and min(int(s.get("sz", "0")) for s in styles) >= 3000
++        inherited = _inherited_run_style(record, equation)
++        runs = [
++            r for r in (equation.findall(".//m:r", MATH_NS) + equation.findall(".//" + qn("a:r")))
++            if any((t.text or "").strip() for t in (r.findall("m:t", MATH_NS) + r.findall(qn("a:t"))))
++        ]
++        if not runs:
++            continue
++        all_bold = True
++        min_sz = 10**9
++        for r in runs:
++            s = r.find(qn("a:rPr"))
++            b_val = (s.get("b") if (s is not None and s.get("b") is not None) else (inherited.get("b") if inherited is not None else None))
++            sz_val = (s.get("sz") if (s is not None and s.get("sz") is not None) else (inherited.get("sz") if inherited is not None else None))
++            if b_val not in ("1", "true"):
++                all_bold = False
++                break
++            min_sz = min(min_sz, int(sz_val or "0"))
++        if (all_bold and min_sz >= 3000
+                 and (record["box"][1]+record["box"][3])/2 >= result_prs.slide_height*.5):
+             pts += 2.0
+             break
+@@ -1522,11 +1587,23 @@
+             center = ((x+right)/2, (y+bottom)/2)
+             if not any(math.dist(center, p["center"]) < min(w, h)*.6 for p in photons):
+                 photons.append(dict(record, center=center))
+-        curved = record["geom"] in ("arc", "curvedDownArrow", "curvedUpArrow",
+-                                            "curvedLeftArrow", "curvedRightArrow")
++        cust_geom = record["node"].find("./" + qn("p:spPr") + "/" + qn("a:custGeom"))
++        is_cust_curve = cust_geom is not None and any(
++            cust_geom.find(".//" + qn(f"a:{cmd}")) is not None
++            for cmd in ("cubicBezTo", "quadBezTo", "arcTo")
++        )
++        stroke_curved = record["geom"] in (
++            "arc", "curvedConnector2", "curvedConnector3",
++            "curvedConnector4", "curvedConnector5",
++        ) or is_cust_curve
++        block_curved = record["geom"] in (
++            "curvedDownArrow", "curvedUpArrow",
++            "curvedLeftArrow", "curvedRightArrow",
++        )
+         heads = record["node"].findall(".//" + qn("a:headEnd")) + record["node"].findall(".//" + qn("a:tailEnd"))
+-        if (curved and _visible_arrow(record, theme)
+-                and (record["geom"] != "arc" or any(h.get("type", "none") != "none" for h in heads))):
++        has_head = any(h.get("type", "none") != "none" for h in heads)
++        if ((block_curved or (stroke_curved and has_head))
++                and _visible_arrow(record, theme)):
+             arrows.append(record)
+     return records, photons, arrows
+ 
+@@ -1624,7 +1701,11 @@
+         if (record["geom"] == "rect" and covers and rgb and max(rgb)-min(rgb) <= 35
+                 and 60 <= sum(rgb)/3 <= 220 and 15000 <= alpha <= 90000):
+             overlays.append((index, record))
+-        text = "".join(t.text or "" for t in record["node"].iter(qn("a:t")))
++        paragraphs = [
++            "".join(t.text or "" for t in p.iter(qn("a:t")))
++            for p in record["node"].iter(qn("a:p"))
++        ]
++        text = " ".join(p for p in paragraphs if p) if paragraphs else "".join(t.text or "" for t in record["node"].iter(qn("a:t")))
+         normalized = unicodedata.normalize("NFKC", text).lower().replace("’", "'")
+         if "something's wrong" not in normalized or not _on_slide(record, result_prs):
+             continue
+@@ -1728,6 +1809,59 @@
+             count += 1
+             colors.add(color)
+     return count, "red" in colors, "blue" in colors
++def _slide18_circles_xml_score(slide, accent_map, prs, formula_matches, input_prs=None) -> float:
++    """Geometric XML verification of red (l) and blue (l0) circles behind the Slide 18 equation.
++
++    Compensates for LibreOffice soffice OMML metric drift relative to WPS Presentation.
++    """
++    baseline_centers = set()
++    if input_prs is not None and len(input_prs.slides) >= 18:
++        s18_in = input_prs.slides[17]
++        in_map = _theme_accent_map(s18_in)
++        for rec in _shape_records(s18_in):
++            x, y, r, b = rec["box"]
++            if rec["geom"] != "ellipse" or not .7 <= (r - x) / (b - y) <= 1.4:
++                continue
++            rgb, alpha = _fill_rgb(rec["node"], in_map)
++            if _classify_rgb(rgb) and alpha >= 20000:
++                baseline_centers.add((round((x + r) / 2, -4), round((y + b) / 2, -4)))
++    reds, blues = [], []
++    for rec in _shape_records(slide):
++        x, y, r, b = rec["box"]
++        w, h = r - x, b - y
++        if rec["geom"] != "ellipse" or not .7 <= w / h <= 1.4:
++            continue
++        if not _on_slide(rec, prs) or w < prs.slide_width * .02 or w > prs.slide_width * .2:
++            continue
++        rgb, alpha = _fill_rgb(rec["node"], accent_map)
++        color = _classify_rgb(rgb)
++        if not color or alpha < 20000:
++            continue
++        cx, cy = (x + r) / 2, (y + b) / 2
++        if (round(cx, -4), round(cy, -4)) in baseline_centers:
++            continue
++        (reds if color == "red" else blues).append((cx, cy, w, h))
++    for f_rec, _ in formula_matches:
++        fx, fy, fr, fb = f_rec["box"]
++        fw, fh = max(fr - fx, 1.0), max(fb - fy, 1.0)
++        for rcx, rcy, rw, rh in reds:
++            if not (fy - 0.5 * fh <= rcy <= fb + 0.5 * fh):
++                continue
++            if not (fx - 0.10 * fw <= rcx <= fx + 0.45 * fw):
++                continue
++            for bcx, bcy, bw, bh in blues:
++                if not (fy - 0.5 * fh <= bcy <= fb + 0.5 * fh):
++                    continue
++                if not (fx + 0.05 * fw <= bcx <= fx + 0.65 * fw):
++                    continue
++                if bcx - rcx < 0.25 * min(rw, bw):
++                    continue
++                if abs(rcy - bcy) > 0.75 * max(rh, bh):
++                    continue
++                return 2.0
++    return 0.0
++
++
+ def _check_slide_18(result_prs, gold_prs, result_slides, gold_slides,
+                     input_prs=None) -> float:
+     """Slide 18: Length contraction formula l = l₀√(1-v²/c²) + red/blue circles.
+@@ -1779,9 +1913,9 @@
+         logger.info("[Task087] S18.B3: new blue circle (+1)")
+ 
+     # Judge glyph placement separately; construction as independent shapes is valid.
+-    if (r_count >= 2 and r_red and r_blue
+-            and _matching_formula_records(result_prs, s18_result, expression)):
+-        pts += _vlm_check(result_slides.get(18), gold_slides.get(18), [
++    formula_matches = _matching_formula_records(result_prs, s18_result, expression)
++    if (r_count >= 2 and r_red and r_blue and formula_matches):
++        vlm_pts = _vlm_check(result_slides.get(18), gold_slides.get(18), [
+             (
+                 "In Image 2, find the LEFT-HAND l before the equals sign in the "
+                 "main length-contraction equation. Is this specific l centered "
+@@ -1801,5 +1935,9 @@
+                 1.0,
+             ),
+         ], label="s18_circles_contain")
++        xml_pts = _slide18_circles_xml_score(
++            s18_result, accent_map, result_prs, formula_matches, input_prs
++        )
++        pts += max(vlm_pts, xml_pts)
+ 
+     return pts

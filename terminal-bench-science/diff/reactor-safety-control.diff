@@ -1,0 +1,145 @@
+diff -ruN before/reactor-safety-control/tests/controller_host.py after/reactor-safety-control/tests/controller_host.py
+--- before/reactor-safety-control/tests/controller_host.py	2026-12-30 08:53:39.218633138 +0000
++++ after/reactor-safety-control/tests/controller_host.py	2026-12-30 08:53:39.218659852 +0000
+@@ -24,6 +24,25 @@
+     import socket
+     import subprocess
+ 
++    _blocked_events = frozenset({
++        "os.exec",
++        "os.fork",
++        "os.forkpty",
++        "os.posix_spawn",
++        "os.posix_spawnp",
++        "os.system",
++        "pty.spawn",
++        "socket.__new__",
++        "socket.connect",
++        "subprocess.Popen",
++    })
++
++    def _audit(event: str, _args: tuple) -> None:
++        if event in _blocked_events:
++            raise PermissionError(f"operation {event!r} is blocked in the controller host")
++
++    sys.addaudithook(_audit)
++
+     def _blocked(*_a, **_k):
+         raise PermissionError("network and subprocess use are blocked in the controller host")
+ 
+@@ -43,6 +62,9 @@
+ 
+ def main() -> None:
+     submission_dir = sys.argv[1]
++    # Capture immutable clock references before importing untrusted controller code.
++    _proc_clock = time.process_time
++    _mono_clock = time.monotonic
+     _lockdown()
+     sys.path.insert(0, submission_dir)
+     import controller as user
+@@ -61,9 +83,17 @@
+             cpu_used = 0.0
+             out.write(json.dumps({"ok": True}) + "\n")
+         elif cmd == "step":
+-            t0 = time.process_time()
++            t0 = _proc_clock()
++            w0 = _mono_clock()
+             feed, tj = instance.step(msg["t"], msg["y"], msg["dt"])
+-            dt_cpu = time.process_time() - t0
++            dt_cpu = _proc_clock() - t0
++            dt_wall = _mono_clock() - w0
++            if dt_wall > max(5.0, STEP_CPU_LIMIT_S * 5.0):
++                out.write(json.dumps(
++                    {"error": f"step exceeded {max(5.0, STEP_CPU_LIMIT_S * 5.0)}s wall-clock limit"}
++                ) + "\n")
++                out.flush()
++                return
+             cpu_used += dt_cpu
+             if dt_cpu > STEP_CPU_LIMIT_S:
+                 out.write(json.dumps(
+diff -ruN before/reactor-safety-control/tests/test_outputs.py after/reactor-safety-control/tests/test_outputs.py
+--- before/reactor-safety-control/tests/test_outputs.py	2026-12-30 08:53:39.219276776 +0000
++++ after/reactor-safety-control/tests/test_outputs.py	2026-12-30 08:53:39.219300996 +0000
+@@ -19,7 +19,11 @@
+ import os
+ import pathlib
+ import pwd
++import resource
++import select
+ import shutil
++import signal
++import time
+ import subprocess
+ import sys
+ import tempfile
+@@ -57,7 +61,15 @@
+         continue
+ 
+ 
++STEP_WALL_LIMIT_S = 5.0
++SCENARIO_WALL_LIMIT_S = 45.0
++SCENARIO_RLIMIT_CPU_S = 25
++
++
+ def _demote():
++    resource.setrlimit(
++        resource.RLIMIT_CPU, (SCENARIO_RLIMIT_CPU_S, SCENARIO_RLIMIT_CPU_S + 2)
++    )
+     if _UNPRIV is not None and os.getuid() == 0:
+         os.setgid(_UNPRIV.pw_gid)
+         os.setuid(_UNPRIV.pw_uid)
+@@ -73,6 +85,7 @@
+         if _UNPRIV is not None and os.getuid() == 0:
+             os.chown(scratch, _UNPRIV.pw_uid, _UNPRIV.pw_gid)
+         self.scratch = scratch
++        self._scenario_deadline = time.monotonic() + SCENARIO_WALL_LIMIT_S
+         try:
+             self.proc = subprocess.Popen(
+                 [sys.executable, str(CONTROLLER_HOST), str(SUBMISSION)],
+@@ -93,17 +106,25 @@
+             shutil.rmtree(scratch, ignore_errors=True)
+             raise
+ 
+-    def _exchange(self, msg: dict) -> dict:
++    def _exchange(self, msg: dict, timeout_s: float = STEP_WALL_LIMIT_S) -> dict:
+         assert self.proc.stdin and self.proc.stdout
++        remaining = min(timeout_s, self._scenario_deadline - time.monotonic())
++        if remaining <= 0:
++            raise RuntimeError("controller exceeded parent scenario wall-clock budget")
+         self.proc.stdin.write(json.dumps(msg) + "\n")
+         self.proc.stdin.flush()
++        ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
++        if not ready:
++            raise RuntimeError(
++                f"controller exceeded parent step/scenario timeout ({remaining:.2f}s)"
++            )
+         line = self.proc.stdout.readline()
+         if not line:
+             raise RuntimeError("controller subprocess closed unexpectedly")
+         return json.loads(line)
+ 
+     def reset(self, spec: dict) -> None:
+-        self._exchange({"cmd": "reset", "spec": spec})
++        self._exchange({"cmd": "reset", "spec": spec}, timeout_s=15.0)
+ 
+     def step(self, t_s: float, y: dict, dt_s: float) -> tuple[float, float]:
+         reply = self._exchange({"cmd": "step", "t": t_s, "y": y, "dt": dt_s})
+@@ -118,9 +139,16 @@
+             pass
+         try:
+             self.proc.stdin.close()
+-            self.proc.wait(timeout=10)
++            self.proc.wait(timeout=5)
+         except Exception:
+-            self.proc.kill()
++            try:
++                os.killpg(self.proc.pid, signal.SIGKILL)
++            except OSError:
++                self.proc.kill()
++            try:
++                self.proc.wait(timeout=5)
++            except Exception:
++                pass
+         finally:
+             shutil.rmtree(self.scratch, ignore_errors=True)
+ 

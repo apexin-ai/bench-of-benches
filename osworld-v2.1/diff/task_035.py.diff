@@ -1,0 +1,61 @@
+--- before/evaluation_examples/task_class/task_035.py	2026-12-30 08:53:40.156500697 +0000
++++ after/evaluation_examples/task_class/task_035.py	2026-12-30 08:53:40.156525805 +0000
+@@ -4,7 +4,7 @@
+ import os
+ import time
+ import re
+-from datetime import datetime, timedelta
++from datetime import datetime, timedelta, timezone
+ from decimal import Decimal, InvalidOperation
+ from typing import TYPE_CHECKING
+ from urllib.parse import urlparse
+@@ -76,13 +76,27 @@
+                 return
+             except Exception as e:
+                 logger.warning("Attempt %d to grant notification permission failed: %s", attempt + 1, e)
++                if "permission can't be granted in current context" in str(e).lower():
++                    logger.warning("Non-secure HTTP origin cannot grant notification permission; stopping retries")
++                    return
+ 
+         logger.error("Failed to grant notification permission after retries")
+ 
+     @staticmethod
+     def _shift_dates_in_state(state, anchor_dt: datetime, target_dt: datetime):
+-        """Shift all timestamps so that anchor_dt maps to target_dt (full timedelta)."""
+-        delta = target_dt - anchor_dt
++        """Shift all timestamps in UTC so that anchor_dt maps to target_dt, preserving calendar-day shifts."""
++        anchor_utc = (
++            anchor_dt.astimezone(timezone.utc).replace(tzinfo=None)
++            if anchor_dt.tzinfo is not None
++            else anchor_dt
++        )
++        target_utc = (
++            target_dt.astimezone(timezone.utc).replace(tzinfo=None)
++            if target_dt.tzinfo is not None
++            else target_dt
++        )
++        delta = target_utc - anchor_utc
++        day_delta = timedelta(days=(target_utc.date() - anchor_utc.date()).days)
+ 
+         def shift_str(dt_str: str) -> str:
+             iso_micro = r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)([+\-]\d{2}:\d{2}|Z)$"
+@@ -97,7 +111,7 @@
+                 return dt.strftime("%Y-%m-%dT%H:%M:%S") + m.group(2)
+             date_only = r"^\d{4}-\d{2}-\d{2}$"
+             if re.match(date_only, dt_str):
+-                dt = datetime.strptime(dt_str, "%Y-%m-%d") + delta
++                dt = datetime.strptime(dt_str, "%Y-%m-%d") + day_delta
+                 return dt.strftime("%Y-%m-%d")
+             return dt_str
+ 
+@@ -137,8 +151,8 @@
+         })
+         with open(_state_path, "r", encoding="utf-8") as _f:
+             teamchat_state = _json.load(_f)
+-        anchor_dt = datetime(2025, 12, 23, 9, 25, 0)  # latest message in state
+-        target_dt = datetime.now() - timedelta(minutes=10)
++        anchor_dt = datetime(2025, 12, 23, 9, 25, 0)  # latest message in state (UTC)
++        target_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=10)
+         teamchat_state = self._shift_dates_in_state(teamchat_state, anchor_dt, target_dt)
+ 
+         urls_to_open = prepare_stateful_website_urls(

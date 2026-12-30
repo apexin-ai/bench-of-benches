@@ -1,0 +1,38 @@
+--- before/tasks/airline_tasks.json	2026-12-30 08:53:39.770799283 +0000
++++ after/tasks/airline_tasks.json	2026-12-30 08:53:39.770899352 +0000
+@@ -73,7 +73,7 @@
+         }
+       ],
+       "communicate_info": [
+-        "1628"
++        "708"
+       ],
+       "nl_assertions": [
+         "Agent upgrades XEHM4B to business.",
+@@ -289,26 +289,6 @@
+               }
+             ],
+             "payment_id": "credit_card_4196779"
+-          },
+-          "info": null
+-        },
+-        {
+-          "action_id": "44_19",
+-          "name": "update_reservation_flights",
+-          "arguments": {
+-            "reservation_id": "KC18K6",
+-            "cabin": "business",
+-            "flights": [
+-              {
+-                "flight_number": "HAT300",
+-                "date": "2024-05-21"
+-              },
+-              {
+-                "flight_number": "HAT215",
+-                "date": "2024-05-21"
+-              }
+-            ],
+-            "payment_id": "credit_card_4196779"
+           },
+           "info": null
+         }
