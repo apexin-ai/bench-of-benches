@@ -57,8 +57,6 @@ Our audit points to four core engineering standards for treating benchmarks like
 - **Enforce a noise floor for leaderboards and RL:** When top models sit closer than a benchmark's own defect rate, narrow score gaps are noise. Pin exact dataset and grader versions in every report, and never feed unaudited graders into RL reward loops.
 - **Run benchmarks like maintained software:** Links break, packages drift, and new exploits appear over time. Platforms should run periodic offline checks, publish patch changelogs, and retire benchmarks whose confirmed bugs go unfixed.
 
-## 4. Updates and Feedback
+## Future Plan
 
-We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones.
-
-To read the full interactive report, visit [apexin.com/bob](https://www.apexin.com/bob/). To stay updated, get in touch, or share any feedback and suggestions, visit our [website](https://www.apexin.com/) or open an issue or pull request in this [GitHub repository](https://github.com/apexin-ai/benchmark-of-benchmarks).
+We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones. To stay updated, get in touch, or share any feedback and suggestions, please visit our [website](https://www.apexin.com/bob/) or follow our [GitHub repository](https://github.com/apexin-ai/benchmark-of-benchmarks).
