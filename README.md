@@ -4,7 +4,7 @@
 
 A model's score can change when someone fixes the grader, even if the model's answers stay exactly the same.
 
-That is why we started **Benchmark of Benchmarks** at **Apex Intelligence**. This repository publishes verified before/after patches and diffs for major frontier benchmarks, and invites the AI community to make auditing, repairing, and maintaining public benchmarks a routine part of measuring progress.
+That is why we started **Bench of Benches** at **Apex Intelligence**. This repository publishes verified before/after patches and diffs for major frontier benchmarks, and invites the AI community to make auditing, repairing, and maintaining public benchmarks a routine part of measuring progress.
 
 ## What's in This Repository
 
@@ -59,4 +59,4 @@ Our audit points to four core engineering standards for treating benchmarks like
 
 ## Future Plan
 
-We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones. To stay updated, get in touch, or share any feedback and suggestions, please visit our [website](https://www.apexin.com/bob/) or follow our [GitHub repository](https://github.com/apexin-ai/benchmark-of-benchmarks).
+We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones. To stay updated, get in touch, or share any feedback and suggestions, please visit our [website](https://www.apexin.com/bob/) or follow our [GitHub repository](https://github.com/apexin-ai/bench-of-benches).
