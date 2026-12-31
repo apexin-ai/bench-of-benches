@@ -1,6 +1,6 @@
 # Time to Rebuild Broken Benchmark Regime
 
-> **Read the full interactive report:** [https://www.apexin.com/bob/](https://www.apexin.com/bob/)
+> **Read the full interactive report:** [https://www.apexin.com/blog/bob/](https://www.apexin.com/blog/bob/)
 
 A model's score can change when someone fixes the grader, even if the model's answers stay exactly the same.
 
@@ -59,4 +59,4 @@ Our audit points to four core engineering standards for treating benchmarks like
 
 ## Future Plan
 
-We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones. To stay updated, get in touch, or share any feedback and suggestions, please visit our [website](https://www.apexin.com/bob/) or follow our [GitHub repository](https://github.com/apexin-ai/bench-of-benches).
+We plan to update this whitepaper every 6 to 12 months, re-auditing core frontier benchmarks and screening newly released popular ones. To stay updated, get in touch, or share any feedback and suggestions, please visit our [website](https://www.apexin.com/blog/bob/) or follow our [GitHub repository](https://github.com/apexin-ai/bench-of-benches).
